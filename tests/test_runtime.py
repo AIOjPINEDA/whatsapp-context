@@ -1,6 +1,7 @@
 """Freshness, error boundaries, the canary, chat discovery and MCP error results (review of nov 2026)."""
 
 import json
+import sqlite3
 from datetime import UTC, datetime, timedelta
 
 import anyio
@@ -9,9 +10,10 @@ from conftest import ANA_PN, cd
 from mcp.client import Client
 from mcp.server.mcpserver.exceptions import ToolError
 
-from whatsapp_context import cli, exporter, mcp_server, paths
+from whatsapp_context import cli, exporter, mcp_server, paths, voice
+from whatsapp_context.db import connect
 from whatsapp_context.policy import load_policy
-from whatsapp_context.store import ChatNotFound, Store, connect
+from whatsapp_context.store import ChatNotFound, Store
 from whatsapp_context.text import to_coredata
 
 DAYS = "\n[options]\ndays = 100000\n"
@@ -135,13 +137,13 @@ def test_search_says_when_it_hits_the_limit(env, capsys):
 
 def test_every_chat_lists_repeated_names_with_their_jid(env, capsys):
     env["writer"].executemany("INSERT INTO ZWACHATSESSION (Z_PK, ZCONTACTJID, ZPARTNERNAME, ZLASTMESSAGEDATE) "
-                              "VALUES (?,?,?,?)", [(20, "34611111111@s.whatsapp.net", "Juan", cd(2020, 1, 1)),
-                                                   (21, "34622222222@s.whatsapp.net", "Juan", cd(2020, 1, 1))])
+                              "VALUES (?,?,?,?)", [(20, "34600000011@s.whatsapp.net", "Juan", cd(2020, 1, 1)),
+                                                   (21, "34600000022@s.whatsapp.net", "Juan", cd(2020, 1, 1))])
     env["writer"].commit()
     _, out = wa(capsys, "chats", "--all", "--grep", "juan")
-    assert "  Juan [34611111111@s.whatsapp.net]" in out and "  Juan [34622222222@s.whatsapp.net]" in out
+    assert "  Juan [34600000011@s.whatsapp.net]" in out and "  Juan [34600000022@s.whatsapp.net]" in out
     every = mcp_server.whatsapp_chats(all=True)
-    assert "Juan [34622222222@s.whatsapp.net]" in every and "  Familia" in every and "* Grupo Proyecto" in every
+    assert "Juan [34600000022@s.whatsapp.net]" in every and "  Familia" in every and "* Grupo Proyecto" in every
     assert "Grupo excluido" not in every and "status@" not in every
 
 
@@ -200,3 +202,42 @@ def test_app_built_for_a_newer_macos_is_explained(env, monkeypatch, tmp_path):
                         lambda *a, **k: exporter.subprocess.CompletedProcess(a, 1, "", refused))
     with pytest.raises(exporter.ExportError, match="newer macOS .*make setup"):
         exporter.run_helper()
+
+
+def test_transcription_failures_are_errors_not_tracebacks(env, capsys, monkeypatch):
+    env["policy"].write_text(env["policy"].read_text() + 'transcribe = "es-ES"\n')
+    monkeypatch.setenv("WA_TRANSCRIBER", str(env["data"].parent / "missing" / "wa-transcribe"))
+    code, out = wa(capsys, "transcribe", "--install")
+    assert code == 1 and "wa-transcribe not found" in out
+    monkeypatch.setattr(voice, "ensure_fresh", lambda: {"ok": False, "error": "WAExport did not answer"})
+    code, out = wa(capsys, "transcribe", "Grupo Proyecto")
+    assert code == 1 and out.startswith("Could not refresh: WAExport did not answer")
+
+
+def test_mcp_transcribe_failures_are_tool_errors_with_the_canary(env, monkeypatch):
+    monkeypatch.setattr(voice, "ensure_fresh", lambda: {"ok": False, "error": "WAExport did not answer"})
+    monkeypatch.setattr(exporter, "caller_can_read_whatsapp", lambda: True)
+    mcp_server._canary.cache_clear()
+    try:
+        with pytest.raises(ToolError) as caught:
+            mcp_server.whatsapp_transcribe("Grupo Proyecto")
+    finally:
+        mcp_server._canary.cache_clear()
+    assert str(caught.value).startswith(exporter.CANARY_WARNING) and "WAExport did not answer" in str(caught.value)
+
+
+def test_bad_dates_are_explained_as_tool_errors(env):
+    with pytest.raises(ToolError, match="dates are 'YYYY-MM-DD' or 'YYYY-MM-DD HH:MM'"):
+        mcp_server.whatsapp_messages("Grupo Proyecto", since="ayer")
+    with pytest.raises(ToolError, match="dates are"):
+        mcp_server.whatsapp_transcribe("Grupo Proyecto", until="2026-13-45")
+
+
+def test_a_policy_change_whose_refresh_breaks_is_a_tool_error(env, monkeypatch):
+    exporter.refresh()
+
+    def broken(status: dict) -> tuple[bool, str]:
+        raise sqlite3.DatabaseError("database disk image is malformed")
+    monkeypatch.setattr(mcp_server, "report", broken)
+    with pytest.raises(ToolError, match="malformed"):
+        mcp_server.whatsapp_revoke("Grupo Proyecto")

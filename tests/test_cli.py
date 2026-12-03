@@ -5,7 +5,8 @@ import time
 import pytest
 
 from whatsapp_context import cli, exporter, paths
-from whatsapp_context.store import Store, connect
+from whatsapp_context.db import connect
+from whatsapp_context.store import Store
 
 DAYS = "\n[options]\ndays = 100000\n"
 

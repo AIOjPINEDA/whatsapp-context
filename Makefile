@@ -9,6 +9,9 @@ ARCH := $(shell [ "$$(/usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ] 
 # rm -rf only ever touches a path that ends in /WAExport.app.
 CHECK_INSTALLED := case "$(INSTALLED)" in */WAExport.app) ;; *) echo "INSTALLED must end in /WAExport.app" >&2; exit 1 ;; esac
 
+# A recipe that fails leaves no half-written target behind (e.g. an unsigned WAExport).
+.DELETE_ON_ERROR:
+
 .PHONY: help setup grant build install lint test uninstall register-code register-desktop register-codex show-mcp
 
 help:
@@ -17,6 +20,7 @@ help:
 	@echo "  make setup             interactive install: checks, build, Full Disk Access, policy, clients"
 	@echo "  make grant             open Full Disk Access with WAExport ready to add, and wait until it works"
 	@echo "  make test              build the helper, lint and run the tests (synthetic data only)"
+	@echo "  make lint              run ruff on the Python code"
 	@echo "  make build             compile and ad hoc sign build/WAExport.app"
 	@echo "  make install           copy WAExport.app to $(INSTALLED) (re-grant Full Disk Access after)"
 	@echo "  make register-code     register the MCP server in Claude Code"

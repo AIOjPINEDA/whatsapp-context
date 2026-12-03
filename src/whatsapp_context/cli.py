@@ -6,9 +6,11 @@ import subprocess
 import sys
 
 from . import paths
-from .exporter import describe, ensure_fresh, install_language, refresh, report, transcribe, with_canary
-from .store import NO_EXPORT, ChatNotFound, Store, connect
+from .db import NO_EXPORT, connect
+from .exporter import ExportError, describe, ensure_fresh, refresh, report, with_canary
+from .store import ChatNotFound, Store
 from .text import parse_local, parse_until
+from .voice import auto_transcribe, install_language, transcribe
 
 
 def parser() -> argparse.ArgumentParser:
@@ -55,6 +57,9 @@ def _run(args: argparse.Namespace) -> tuple[int, str]:
     if args.cmd in ("refresh", "status"):
         ok, text = report(refresh() if args.cmd == "refresh" else ensure_fresh())
         return (0 if ok else 1), text
+    note = ""
+    if args.cmd == "read":  # before the Store loads the transcript cache
+        note = auto_transcribe(args.chat, parse_local(args.since), parse_until(args.until))
     status = ensure_fresh()
     with connect() as conn:
         store = Store(conn)
@@ -63,17 +68,19 @@ def _run(args: argparse.Namespace) -> tuple[int, str]:
         elif args.cmd == "inbox":
             body = store.inbox(args.hours)
         elif args.cmd == "read":
-            body = store.messages(args.chat, parse_local(args.since), parse_until(args.until), args.limit)
+            body = (f"{note}\n\n" if note else "") + store.messages(
+                args.chat, parse_local(args.since), parse_until(args.until), args.limit)
         else:
             body = store.search(args.query, args.chat, parse_local(args.since), args.limit, args.project)
         return 0, f"{describe(status, conn)}\n\n{body}"
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Run `wa`; errors go to stderr, the Full Disk Access warning first. Returns the exit code."""
     args = parser().parse_args(argv)
     try:
         code, text = _run(args)
-    except (OSError, ChatNotFound, ValueError, sqlite3.Error, subprocess.TimeoutExpired) as exc:
+    except (OSError, ChatNotFound, ValueError, sqlite3.Error, subprocess.TimeoutExpired, ExportError) as exc:
         print(with_canary(str(exc)), file=sys.stderr)
         return 1
     print(with_canary(text))

@@ -45,3 +45,6 @@ days = 180
 # Voice-note transcription on this Mac (Apple's engine, macOS 26+), on demand with `wa transcribe <chat>`
 # or the assistant's whatsapp_transcribe. Set your language, e.g. "es-ES"; "" keeps it off.
 transcribe = ""
+# Also transcribe up to this many of a chat's newest voice notes whenever it is read (0 to 20; 0: only
+# when asked). Each note is transcribed once; needs `transcribe` above.
+auto_transcribe = 0

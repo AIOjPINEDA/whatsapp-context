@@ -78,7 +78,8 @@ Expected: `created` or `exists`. Never overwrite an existing policy. The example
 uv run wa refresh
 ```
 
-Expected (exit 0): `WhatsApp data as of ...` then `N chats in the index · N messages from N content chats · SQLite ...`.
+Expected (exit 0): `WhatsApp data as of ...` then
+`N chats in the index · N messages from N content chats · SQLite ...`.
 On failure a line starts with `Could not refresh:` (a `WARNING:` line, if any, always comes first).
 
 | It contains | Do |
@@ -114,7 +115,8 @@ Say: *"Right now your assistant sees chat names and times only. Which chats shou
 of a name and I'll find the exact one. You can also group chats into projects and exclude chats."*
 
 For each text the user gives, run `uv run wa chats --all --grep "<text>"` (a `*` marks a readable chat)
-and let the user pick exact names (each line ends with the chat's `[JID]`; use the JID when a name is repeated or looks like a number). Write them to `config/policy.toml` using the keys documented in the
+and let the user pick exact names (each line ends with the chat's `[JID]`; use the JID when a name is
+repeated or looks like a number). Write them to `config/policy.toml` using the keys documented in the
 file itself (`[content]`, `[projects."Name"]`, `[exclude]`, `[options]`). Then:
 
 ```bash
@@ -122,11 +124,27 @@ uv run wa status
 ```
 
 Expected: no `Policy entry with no match:` or `Policy conflict:` lines; fix each with the user
-(*ambiguous* means use the phone number or the JID). An empty policy is fine if the user wants to decide later.
+(*ambiguous* means use the phone number or the JID). An empty policy is fine if the user wants to
+decide later.
 
-Optional, only if the user asks for voice notes and `sw_vers -productVersion` is 26 or later: ask which
-language they speak in their notes, set `transcribe = "<language>"` (e.g. `es-ES`) under `[options]`, and
-run `uv run wa transcribe --install`. Expected: `Speech model for <language> is installed.`
+Optional, only if the user asks for voice notes and `sw_vers -productVersion` is 26 or later:
+
+```bash
+test -x build/wa-transcribe && echo ready || echo missing
+```
+
+`missing`: say *"Voice notes need Command Line Tools 26 or later."*, then **HUMAN STEP**: the user updates
+them (System Settings > General > Software Update); run `make build` and check again. With `ready`: if
+assistants are already registered and running, ask the user to restart them **before** you add the keys
+(a server older than 0.4.0 rejects `auto_transcribe`, one older than 0.3.0 `transcribe`). Ask which language they speak in their notes and set
+`transcribe = "<language>"` (e.g. `es-ES`) under `[options]`. Only if the user asks for automatic
+transcription, also set `auto_transcribe = N` (0 to 20: the newest notes transcribed on every read). Then:
+
+```bash
+uv run wa transcribe --install
+```
+
+Expected: `Speech model for <language> is installed.`
 
 ## 8. Register the assistants the user uses
 
@@ -164,4 +182,5 @@ Try: "Prioritise my WhatsApp from the last 24 hours." It can never send messages
 
 Uninstall only if asked: quit Claude Desktop, run `make uninstall`, then **HUMAN STEP**: remove WAExport
 from Full Disk Access. If it exits with an error, a client entry is still there and WAExport and the
-export were kept: show the user the output and change nothing by hand. Ask before deleting the repo folder (it holds `config/policy.toml`).
+export were kept: show the user the output and change nothing by hand. Ask before deleting the repo
+folder (it holds `config/policy.toml`).

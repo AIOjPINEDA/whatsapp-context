@@ -41,7 +41,8 @@ def reg(tmp_path, monkeypatch):
 def run_main(reg, monkeypatch, capsys, target):
     monkeypatch.setattr(sys, "argv", ["register.py", target])
     code = reg.main()
-    return code, capsys.readouterr().out
+    captured = capsys.readouterr()
+    return code, captured.out + captured.err  # usage and errors go to stderr
 
 
 def mode(path):

@@ -51,10 +51,12 @@ def to_coredata(moment: datetime) -> float:
 
 
 def fmt(moment: datetime | None) -> str:
+    """'YYYY-MM-DD HH:MM', or '-' when there is no date."""
     return moment.strftime("%Y-%m-%d %H:%M") if moment else "-"
 
 
 def plural(count: int, word: str) -> str:
+    """'1 word', '2 words'."""
     return f"{count} {word}{'' if count == 1 else 's'}"
 
 
@@ -62,7 +64,10 @@ def parse_local(value: str | None) -> datetime | None:
     """Parse 'YYYY-MM-DD' or 'YYYY-MM-DD HH:MM' as local time."""
     if not value:
         return None
-    moment = datetime.fromisoformat(value.strip())
+    try:
+        moment = datetime.fromisoformat(value.strip())
+    except ValueError as exc:
+        raise ValueError(f"Invalid date {value.strip()!r}: dates are 'YYYY-MM-DD' or 'YYYY-MM-DD HH:MM'.") from exc
     return moment.replace(tzinfo=LOCAL) if moment.tzinfo is None else moment
 
 

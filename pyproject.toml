@@ -1,9 +1,27 @@
 [project]
 name = "whatsapp-context"
-version = "0.3.0"
+version = "0.4.0"
 description = "Read-only, policy-filtered WhatsApp for Mac context for local AI assistants (MCP server + CLI)"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{name = "AIOjPINEDA"}]
+keywords = ["whatsapp", "mcp", "model-context-protocol", "macos", "ai-assistant", "read-only"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Operating System :: MacOS",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Communications :: Chat",
+    "Private :: Do Not Upload",
+]
 requires-python = ">=3.12"
 dependencies = ["mcp==2.3.0"]
+
+[project.urls]
+Homepage = "https://aiojpineda.github.io/whatsapp-context/"
+Repository = "https://github.com/AIOjPINEDA/whatsapp-context"
+Issues = "https://github.com/AIOjPINEDA/whatsapp-context/issues"
+Changelog = "https://github.com/AIOjPINEDA/whatsapp-context/blob/main/CHANGELOG.md"
 
 [project.scripts]
 wa = "whatsapp_context.cli:main"
@@ -15,7 +33,7 @@ dev = [
 ]
 
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling>=1.26"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
@@ -29,4 +47,8 @@ line-length = 120
 target-version = "py312"
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "B", "UP", "SIM"]
+select = ["E", "F", "I", "B", "UP", "SIM", "D101", "D102", "D103", "ANN001", "ANN201", "ANN204"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["D", "ANN"]
+"scripts/*" = ["D", "ANN"]

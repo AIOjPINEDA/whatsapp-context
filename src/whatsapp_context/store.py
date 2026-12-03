@@ -6,100 +6,34 @@ hides it immediately, even before the next export.
 
 import sqlite3
 from collections import Counter
-from collections.abc import Iterator
-from contextlib import contextmanager
 from datetime import datetime, timedelta
-from urllib.parse import quote
 
 from . import paths, transcripts
-from .policy import GROUP, Identities, Selection, is_status, load_policy, resolve, table_names
+from .db import AUDIO, CAPTIONED, DOCUMENT, NOT_A_REPLY, SYSTEM, TYPES, chat_rows, last_activity, table_names
+from .policy import GROUP, Identities, Selection, is_status, load_policy, resolve
 from .text import LOCAL, clean, fmt, from_coredata, plural, quoted_reply, to_coredata
 
-# ZMESSAGETYPE values (jonathanhowell/whatsapp-mcp docs/SCHEMA.md, MIT); None = plain text.
-TYPES = {0: None, 1: "image", 2: "video", 3: "audio", 4: "contact", 5: "location", 6: "group event",
-         7: None, 8: "document", 10: "notice", 11: "GIF", 14: "deleted message", 15: "sticker",
-         46: "poll", 54: "video note", 59: "call", 66: "album"}
-CAPTIONED = {1, 2, 3, 11, 15, 54}
-AUDIO = 3
-SYSTEM = {6, 10}
-NOT_A_REPLY = SYSTEM | {14}
-
-# Columns this module reads. WAExport copies tables with SELECT *, so a WhatsApp update that
-# renames one of these is caught here and fixed in Python, without rebuilding the helper.
-REQUIRED = {
-    "chats": {"Z_PK", "ZCONTACTJID", "ZPARTNERNAME", "ZLASTMESSAGEDATE"},
-    "messages": {"Z_PK", "ZCHATSESSION", "ZMESSAGEDATE", "ZISFROMME", "ZMESSAGETYPE", "ZTEXT", "ZFROMJID",
-                 "ZGROUPMEMBER", "ZMEDIAITEM", "ZSTANZAID"},
-    "media": {"Z_PK", "ZTITLE", "ZMEDIALOCALPATH", "ZMETADATA", "ZMOVIEDURATION"},
-    "group_members": {"Z_PK", "ZCHATSESSION", "ZMEMBERJID", "ZCONTACTNAME"},
-}
-# Tables that may be missing from an export, checked only when present (Names and Identities read them).
-OPTIONAL = {
-    "contacts": {"ZFULLNAME", "ZWHATSAPPID", "ZLID"},
-    "push_names": {"ZPUSHNAME", "ZJID"},
-    "lid_accounts": {"ZDISPLAYNAME", "ZIDENTIFIER", "ZPHONENUMBER"},
-}
-
-NO_EXPORT = "No export yet: run uv run wa refresh"
+_SYSTEM_SQL = ",".join(map(str, sorted(SYSTEM)))
+_NOT_A_REPLY_SQL = ",".join(map(str, sorted(NOT_A_REPLY)))
 
 
 class ChatNotFound(LookupError):
-    pass
+    """No content chat (or project) matches the query, or several do."""
 
 
-@contextmanager
-def connect() -> Iterator[sqlite3.Connection]:
-    db = paths.export_db()
-    if not db.exists():
-        raise FileNotFoundError(NO_EXPORT)
-    # The export is replaced atomically, so each open sees one consistent file.
-    conn = sqlite3.connect(f"file:{quote(str(db))}?mode=ro&immutable=1", uri=True)
-    conn.row_factory = sqlite3.Row
-    try:
-        yield conn
-    finally:
-        conn.close()
+def _bounds(since: datetime | None, until: datetime | None) -> tuple[float, float]:
+    """Core Data range for a query; a missing end is open."""
+    return to_coredata(since) if since else 0, to_coredata(until) if until else 1e12
 
 
-def check_schema(conn: sqlite3.Connection) -> list[str]:
-    """Missing tables or columns, as 'table.column' strings (empty when all is well)."""
-    missing = []
-    for table, needed in (REQUIRED | OPTIONAL).items():
-        present = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
-        if present:
-            missing += [f"{table}.{c}" for c in sorted(needed - present)]
-        elif table in REQUIRED:
-            missing.append(table)
-    return missing
-
-
-def exported_at(conn: sqlite3.Connection) -> str | None:
-    row = conn.execute("SELECT value FROM meta WHERE key = 'exported_at'").fetchone()
-    return row[0] if row else None
-
-
-def chat_rows(conn: sqlite3.Connection) -> list[dict]:
-    """Every chat of the index as a dict: optional WhatsApp columns are read with .get()."""
-    return [dict(r) for r in conn.execute("SELECT * FROM chats WHERE ZCONTACTJID IS NOT NULL")]
-
-
-def last_activity(chat: dict) -> float:
-    """Real date of the last message; ZLASTMESSAGEDATE is pushed into the future for pinned chats."""
-    if chat.get("last_message_date"):
-        return chat["last_message_date"]
-    sort_date = chat["ZLASTMESSAGEDATE"] or 0
-    return 0 if sort_date > to_coredata(datetime.now(LOCAL) + timedelta(days=1)) else sort_date
-
-
-def latest_message(conn: sqlite3.Connection) -> datetime | None:
-    """Most recent message in any chat: shows whether WhatsApp for Mac is still syncing."""
-    return max((from_coredata(last_activity(c)) for c in chat_rows(conn) if last_activity(c)), default=None)
+def _kind(jid: str, single: str = "1:1") -> str:
+    return "group" if jid.endswith(GROUP) else single
 
 
 class Names:
     """Best-effort display names: group member name, address book, push name, LID name, number."""
 
-    def __init__(self, conn: sqlite3.Connection):
+    def __init__(self, conn: sqlite3.Connection) -> None:
         self.ids = Identities(conn)
         tables = table_names(conn)
         def named(table: str, *columns: str) -> list:
@@ -113,6 +47,7 @@ class Names:
         self.sources = (contacts, push, lid_names)  # priority order
 
     def name(self, jid: str | None, member_name: str | None = None) -> str:
+        """Display name of a sender or chat, cleaned and on one line."""
         return " ".join(clean(self._raw(jid, member_name)).split())
 
     def _raw(self, jid: str | None, member_name: str | None) -> str:
@@ -146,7 +81,7 @@ def _indent(text: str) -> str:
 class Store:
     """Policy-aware view of the export."""
 
-    def __init__(self, conn: sqlite3.Connection):
+    def __init__(self, conn: sqlite3.Connection) -> None:
         self.conn = conn
         self.policy = load_policy(paths.policy_file())
         self.sel: Selection = resolve(conn, self.policy)
@@ -154,10 +89,14 @@ class Store:
         self._chats = {chat["ZCONTACTJID"]: chat for chat in chat_rows(conn)}
         labels = Counter(self._label(self._chats[j]) for j in self.sel.content if j in self._chats)
         self._repeated = {label for label, n in labels.items() if n > 1}
-        cache = transcripts.load()
+        cache, skips = transcripts.load(), transcripts.skips()
         self.transcript = lambda pk, stanza: transcripts.lookup(cache, pk, stanza)
+        self.voice_state = lambda note: transcripts.voice_state(
+            note, self.transcript(note["Z_PK"], note["ZSTANZAID"]), skips.get((note["Z_PK"], note["ZSTANZAID"])))
         conn.create_function("transcript", 2, lambda pk, stanza: (row := self.transcript(pk, stanza)) and row["text"],
                              deterministic=True)
+        conn.create_function("voice_state", 4, lambda pk, stanza, path, seconds: self.voice_state(
+            {"Z_PK": pk, "ZSTANZAID": stanza, "media_path": path, "media_seconds": seconds}), deterministic=True)
 
     def _label(self, row: dict) -> str:
         return " ".join(clean(row["ZPARTNERNAME"]).split()) or self.names.name(row["ZCONTACTJID"])
@@ -173,6 +112,7 @@ class Store:
         return self.chat_label(row) + (f" [{project}]" if project else "")
 
     def content_chats(self) -> list[dict]:
+        """Chats whose messages may be read, most recent activity first."""
         rows = [self._chats[j] for j in self.sel.content if j in self._chats]
         return sorted(rows, key=lambda r: -last_activity(r))
 
@@ -196,7 +136,7 @@ class Store:
                   self.names.name(row["member_jid"] or row["ZFROMJID"], clean(row["member_name"])))
         parts = []
         label = TYPES.get(mtype, f"type {mtype}")
-        if mtype == 8:
+        if mtype == DOCUMENT:
             status = "downloaded" if row["media_path"] else "not downloaded"
             parts.append(f"[document: {' '.join(text.split()) or 'untitled'} · {status}]")
             text = clean(row["media_title"])
@@ -228,20 +168,20 @@ class Store:
                 return f"[audio{length} · transcribed: no speech detected]"
             doubt = "; low confidence" if (cached["confidence"] or 1) < 0.5 else ""
             return f"[audio{length} · transcribed on this Mac, {cached['locale']}, may contain errors{doubt}]"
-        if not row["media_path"]:
-            return f"[audio{length} · not downloaded on this Mac]"
-        return f"[audio{length} · not transcribed]"
+        label = {"missing": "not downloaded on this Mac", "too_long": "too long to transcribe",
+                 "failed": "could not be transcribed", "deferred": "not transcribed yet (too slow for a read)",
+                 "no_id": "cannot be transcribed (no message ID)"}
+        return f"[audio{length} · {label.get(self.voice_state(row), 'not transcribed')}]"
 
-    def voice_notes(self, chat: str, since: datetime | None, until: datetime | None, limit: int) -> list[sqlite3.Row]:
-        """Voice notes of one content chat, most recent first."""
+    def voice_notes(self, chat: str, since: datetime | None, until: datetime | None) -> list[sqlite3.Row]:
+        """Voice notes of one content chat, most recent first (the caller picks which to transcribe)."""
         row = self.find_chat(chat)
         return self.conn.execute(
             "SELECT m.Z_PK, m.ZSTANZAID, mi.ZMEDIALOCALPATH AS media_path, mi.ZMOVIEDURATION AS media_seconds "
             "FROM messages m LEFT JOIN media mi ON mi.Z_PK = m.ZMEDIAITEM "
             "WHERE m.ZCHATSESSION = ? AND m.ZMESSAGETYPE = ? AND m.ZMESSAGEDATE >= ? "
-            "AND m.ZMESSAGEDATE < ? ORDER BY m.ZMESSAGEDATE DESC LIMIT ?",
-            (row["Z_PK"], AUDIO, to_coredata(since) if since else 0, to_coredata(until) if until else 1e12,
-             max(1, min(limit, 100)))).fetchall()
+            "AND m.ZMESSAGEDATE < ? ORDER BY m.ZMESSAGEDATE DESC",
+            (row["Z_PK"], AUDIO, *_bounds(since, until))).fetchall()
 
     def _messages_sql(self, where: str) -> str:
         return f"""
@@ -259,36 +199,61 @@ class Store:
         """Messages of one content chat; `until` is exclusive."""
         row = self.find_chat(chat)
         limit = max(1, min(limit, 1000))
-        lo = to_coredata(since) if since else 0
-        hi = to_coredata(until) if until else 1e12
         rows = self.conn.execute(
             self._messages_sql("m.ZCHATSESSION = ? AND m.ZMESSAGEDATE >= ? AND m.ZMESSAGEDATE < ?")
             + " ORDER BY m.ZMESSAGEDATE DESC, m.Z_PK DESC LIMIT ?",
-            (row["Z_PK"], lo, hi, limit)).fetchall()
+            (row["Z_PK"], *_bounds(since, until), limit)).fetchall()
         rows.reverse()
         quotes = {r["ZSTANZAID"]: clean(r["ZTEXT"]) for r in rows if r["ZSTANZAID"]}
         lines = [line for r in rows if (line := self._render(r, quotes))]
-        kind = "group" if row["ZCONTACTJID"].endswith(GROUP) else "one-to-one chat"
-        header = f"## {self.chat_label(row)} ({kind}) · {plural(len(lines), 'message')}"
+        header = f"## {self.chat_label(row)} ({_kind(row['ZCONTACTJID'], 'one-to-one chat')}) · "
+        header += plural(len(lines), "message")
         if len(rows) == limit:
             header += " (truncated: there are more; narrow with since/until or raise limit)"
-        jid = row["ZCONTACTJID"]
+        header += "\n" + self._project_note(row["ZCONTACTJID"])
+        body = "\n".join([header, *lines]) if lines else header + "\n(no messages in that range)"
+        return body + self._voice_footer(rows)
+
+    def _project_note(self, jid: str) -> str:
+        """The chat's project and what the reader may do with it, or why it has none."""
         project = self.sel.project_of.get(jid)
         if jid in self.sel.conflicts:
-            header += (f"\nNo project: conflict between {' | '.join(self.sel.conflicts[jid])}. Do not combine it "
-                       "with any other chat or project; ask the user to assign it.")
-        elif not project:
-            header += "\nNo project: do not use it in any project until the user assigns it."
-        elif jid in self.sel.via_people:
-            header += (f"\nProject: {project}{self._where(project)}. Group not assigned on its own (it came in "
-                       f"through {self.sel.via_people[jid]}): do not combine it with other groups or projects; "
-                       "propose where it belongs and stop.")
-        else:
-            rule = ("what is in this group stays in this project; do not use it in another one, even if they "
-                    "share people." if jid.endswith(GROUP) else
-                    'one-to-one chat: it may mix topics; assign each message to its project or mark it "unassigned".')
-            header += f"\nProject: {project}{self._where(project)}. One project per session: {rule}"
-        return "\n".join([header, *lines]) if lines else header + "\n(no messages in that range)"
+            return (f"No project: conflict between {' | '.join(self.sel.conflicts[jid])}. Do not combine it "
+                    "with any other chat or project; ask the user to assign it.")
+        if not project:
+            return "No project: do not use it in any project until the user assigns it."
+        if jid in self.sel.via_people:
+            return (f"Project: {project}{self._where(project)}. Group not assigned on its own (it came in "
+                    f"through {self.sel.via_people[jid]}): do not combine it with other groups or projects; "
+                    "propose where it belongs and stop.")
+        rule = ("what is in this group stays in this project; do not use it in another one, even if they "
+                "share people." if jid.endswith(GROUP) else
+                'one-to-one chat: it may mix topics; assign each message to its project or mark it "unassigned".')
+        return f"Project: {project}{self._where(project)}. One project per session: {rule}"
+
+    def _voice_footer(self, rows: list[sqlite3.Row]) -> str:
+        """Says which voice notes in these messages have no transcript, and why, so the assistant can offer one."""
+        states = Counter(self.voice_state(r) for r in rows if r["ZMESSAGETYPE"] == AUDIO)
+        parts = []
+        if states["pending"]:
+            how = ("whatsapp_transcribe can transcribe them on this Mac" if self.policy.transcribe
+                   else "transcription is off ([options] transcribe in config/policy.toml)")
+            parts.append(f"{plural(states['pending'], 'voice note')} not transcribed: {how}")
+        if states["missing"]:
+            parts.append(f"{plural(states['missing'], 'voice note')} not downloaded on this Mac "
+                         "(play them once in WhatsApp)")
+        if states["too_long"]:
+            parts.append(f"{plural(states['too_long'], 'voice note')} over "
+                         f"{transcripts.TRANSCRIBE_MAX_SECONDS // 60} min, not transcribed")
+        if states["deferred"]:
+            parts.append(f"{plural(states['deferred'], 'voice note')} too slow to transcribe while reading: "
+                         "whatsapp_transcribe can do them")
+        if states["failed"]:
+            parts.append(f"{plural(states['failed'], 'voice note')} could not be transcribed (tried again tomorrow)")
+        if states["no_id"]:
+            parts.append(f"{plural(states['no_id'], 'voice note')} without a message ID in WhatsApp, "
+                         "which cannot be transcribed")
+        return "\n\nVoice notes: " + "; ".join(parts) + "." if parts else ""
 
     def _one_project(self, query: str) -> str:
         names = sorted(set(self.sel.project_of.values()))
@@ -321,7 +286,7 @@ class Store:
                                "AND (m.ZTEXT LIKE ? ESCAPE '\\' OR mi.ZTITLE LIKE ? ESCAPE '\\' "
                                "OR transcript(m.Z_PK, m.ZSTANZAID) LIKE ? ESCAPE '\\')")
             + " ORDER BY m.ZMESSAGEDATE DESC LIMIT ?",
-            (*pks, to_coredata(since) if since else 0, pattern, pattern, pattern, limit)).fetchall()
+            (*pks, _bounds(since, None)[0], pattern, pattern, pattern, limit)).fetchall()
         lines = [f"{self._tagged(by_pk[r['ZCHATSESSION']])} · {line}" for r in rows if (line := self._render(r, {}))]
         if len(rows) == limit:
             lines.append(f"(truncated at {plural(limit, 'result')}, most recent first: there are more; narrow "
@@ -331,34 +296,43 @@ class Store:
     def inbox(self, hours: int = 24) -> str:
         """Recent activity: content chats with counts; other chats as metadata only."""
         since = to_coredata(datetime.now(LOCAL) - timedelta(hours=hours))
-        skip = ",".join(str(t) for t in NOT_A_REPLY)
         content_lines, meta_lines = [], []
         for jid, row in sorted(self._chats.items(), key=lambda kv: -last_activity(kv[1])):
             if last_activity(row) < since or jid in self.sel.excluded or is_status(jid) or row.get("ZREMOVED"):
                 continue
-            kind = "group" if jid.endswith(GROUP) else "1:1"
             last = fmt(from_coredata(last_activity(row)))
             unread = row.get("ZUNREADCOUNT")
             unread_txt = f" · {unread} unread" if unread else ""
             if jid in self.sel.content:
-                new, mine_last = self.conn.execute(
-                    "SELECT count(CASE WHEN ZISFROMME = 0 AND ZMESSAGETYPE NOT IN (6, 10) THEN 1 END), "
-                    "max(CASE WHEN ZISFROMME = 1 THEN ZMESSAGEDATE END) "
-                    "FROM messages WHERE ZCHATSESSION = ? AND ZMESSAGEDATE >= ?", (row["Z_PK"], since)).fetchone()
-                last_msg = self.conn.execute(
-                    f"SELECT ZISFROMME FROM messages WHERE ZCHATSESSION = ? AND ZMESSAGETYPE NOT IN ({skip}) "
-                    "ORDER BY ZMESSAGEDATE DESC LIMIT 1", (row["Z_PK"],)).fetchone()
-                pending = " · awaiting your reply" if last_msg and not last_msg[0] else ""
-                replied = f" · your last message {fmt(from_coredata(mine_last))}" if mine_last else ""
-                content_lines.append(f"- {self._tagged(row)} ({kind}): {new} new from others, "
-                                     f"last {last}{unread_txt}{pending}{replied}")
+                new, notes = self._activity(row["Z_PK"], since)
+                content_lines.append(f"- {self._tagged(row)} ({_kind(jid)}): {new} new from others, "
+                                     f"last {last}{unread_txt}{notes}")
             else:
-                meta_lines.append(f"- {self._label(row)} ({kind}): last {last}{unread_txt}")
+                meta_lines.append(f"- {self._label(row)} ({_kind(jid)}): last {last}{unread_txt}")
         out = [f"## Activity in the last {hours} h", "", "### Content chats (you can read them)"]
         out += content_lines or ["(none)"]
         out += ["", "### Metadata only (text cannot be read)"]
         out += meta_lines or ["(none)"]
         return "\n".join(out)
+
+    def _activity(self, chat_pk: int, since: float) -> tuple[int, str]:
+        """New messages from others since `since`, and notes: awaiting a reply, voice notes, your last message."""
+        new, mine_last = self.conn.execute(
+            f"SELECT count(CASE WHEN ZISFROMME = 0 AND ZMESSAGETYPE NOT IN ({_SYSTEM_SQL}) THEN 1 END), "
+            "max(CASE WHEN ZISFROMME = 1 THEN ZMESSAGEDATE END) "
+            "FROM messages WHERE ZCHATSESSION = ? AND ZMESSAGEDATE >= ?", (chat_pk, since)).fetchone()
+        last_msg = self.conn.execute(
+            f"SELECT ZISFROMME FROM messages WHERE ZCHATSESSION = ? AND ZMESSAGETYPE NOT IN ({_NOT_A_REPLY_SQL}) "
+            "ORDER BY ZMESSAGEDATE DESC LIMIT 1", (chat_pk,)).fetchone()
+        notes = " · awaiting your reply" if last_msg and not last_msg[0] else ""
+        (voice,) = self.conn.execute(  # the same rule as the footer and transcription
+            "SELECT count(*) FROM messages m LEFT JOIN media mi ON mi.Z_PK = m.ZMEDIAITEM "
+            "WHERE m.ZCHATSESSION = ? AND m.ZMESSAGEDATE >= ? AND m.ZMESSAGETYPE = ? "
+            "AND voice_state(m.Z_PK, m.ZSTANZAID, mi.ZMEDIALOCALPATH, mi.ZMOVIEDURATION) = 'pending'",
+            (chat_pk, since, AUDIO)).fetchone()
+        notes += f" · {plural(voice, 'voice note')} not transcribed" if voice else ""
+        notes += f" · your last message {fmt(from_coredata(mine_last))}" if mine_last else ""
+        return new, notes
 
     def all_chats(self, grep: str = "") -> str:
         """Every chat not excluded, to write the policy: * marks content. The JID is always shown: a name
@@ -371,16 +345,16 @@ class Store:
         return "\n".join(lines) or "No chat matches."
 
     def chats_overview(self) -> str:
+        """Content chats grouped by project, with what was exported of each, and the policy notes."""
         by_project: dict[str | None, list[str]] = {}
         for row in self.content_chats():
             jid = row["ZCONTACTJID"]
-            kind = "group" if jid.endswith(GROUP) else "1:1"
             first, count = self.conn.execute(
                 "SELECT min(ZMESSAGEDATE), count(*) FROM messages WHERE ZCHATSESSION = ?", (row["Z_PK"],)).fetchone()
             via = (f" · via {self.sel.via_people[jid]}" if jid in self.sel.via_people else
                    f" · via pattern `{self.sel.via_pattern[jid]}`" if jid in self.sel.via_pattern else "")
             by_project.setdefault(self.sel.project_of.get(jid), []).append(
-                f"- {self.chat_label(row)} ({kind}): {plural(count, 'message')} exported since "
+                f"- {self.chat_label(row)} ({_kind(jid)}): {plural(count, 'message')} exported since "
                 f"{fmt(from_coredata(first))}, last {fmt(from_coredata(last_activity(row)))}{via}")
         lines = ["## Chats with allowed content, by project"] if by_project else [
             "No chats with content yet: add chats to config/policy.toml "

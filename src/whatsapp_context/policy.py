@@ -14,6 +14,7 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .db import chat_index, table_names
 from .paths import claude_file
 
 GROUP = "@g.us"
@@ -21,13 +22,17 @@ PHONE = "@s.whatsapp.net"
 LID = "@lid"
 JID_RE = re.compile(r"[\w.+-]+@(g\.us|s\.whatsapp\.net|lid|broadcast)")
 
-SECTION_KEYS = {"content": {"chats", "people"}, "exclude": {"chats"}, "options": {"days", "transcribe"}}
+AUTO_TRANSCRIBE_MAX = 20  # per read: a read must stay quick
+SECTION_KEYS = {"content": {"chats", "people"}, "exclude": {"chats"},
+                "options": {"days", "transcribe", "auto_transcribe"}}
 LANGUAGE = re.compile(r"[A-Za-z]{2,3}([-_][A-Za-z0-9]{2,8})*")  # e.g. es, es-ES, pt_BR
 PROJECT_KEYS = {"context", "repo", "chats", "people", "patterns"}
 
 
 @dataclass(frozen=True)
 class Project:
+    """One [projects."<name>"] table: its chats and the context (folder or file) that goes with them."""
+
     name: str
     context: str = ""
     chats: tuple[str, ...] = ()
@@ -38,16 +43,21 @@ class Project:
 
 @dataclass(frozen=True)
 class Policy:
+    """Both policy files, merged and validated."""
+
     chats: tuple[str, ...] = ()
     people: tuple[str, ...] = ()
     exclude: tuple[str, ...] = ()
     days: int = 180
     projects: tuple[Project, ...] = ()
     transcribe: str = ""  # voice-note language (e.g. "es-ES"); empty: transcription is off
+    auto_transcribe: int = 0  # voice notes to transcribe when a chat is read (0: only when asked)
 
 
 @dataclass
 class Selection:
+    """The policy applied to one export: which JIDs have content, which are hidden, and why."""
+
     content: set[str] = field(default_factory=set)
     excluded: set[str] = field(default_factory=set)
     unmatched: list[str] = field(default_factory=list)
@@ -120,8 +130,13 @@ def parse_policy(data: dict, path: Path) -> Policy:
     transcribe = options.get("transcribe", "")
     if not isinstance(transcribe, str) or (transcribe and not LANGUAGE.fullmatch(transcribe)):
         raise ValueError(f'{path.name}: [options] "transcribe" must be a language like "es-ES", or "" (off)')
+    auto = options.get("auto_transcribe", 0)
+    if isinstance(auto, bool) or not isinstance(auto, int) or not 0 <= auto <= AUTO_TRANSCRIBE_MAX:
+        raise ValueError(f'{path.name}: [options] "auto_transcribe" must be a whole number, 0 to {AUTO_TRANSCRIBE_MAX}')
+    if auto and not transcribe:
+        raise ValueError(f'{path.name}: [options] "auto_transcribe" needs "transcribe" (the language) too')
     return Policy(_strings(content, "chats", path), _strings(content, "people", path),
-                  _strings(exclude, "chats", path), days, tuple(projects), transcribe)
+                  _strings(exclude, "chats", path), days, tuple(projects), transcribe, auto)
 
 
 def load_policy(path: Path) -> Policy:
@@ -148,10 +163,6 @@ def _jid(value: str | None, suffix: str) -> str | None:
     return f"{digits}{suffix}" if digits else None
 
 
-def table_names(conn: sqlite3.Connection) -> set[str]:
-    return {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-
-
 def is_status(jid: str) -> bool:
     """Status and broadcast sessions share a contact's name but are never conversations."""
     return jid.startswith("status@") or jid.endswith(("status", "@broadcast"))
@@ -160,7 +171,7 @@ def is_status(jid: str) -> bool:
 class Identities:
     """Maps a person's phone JID and privacy LID onto each other."""
 
-    def __init__(self, conn: sqlite3.Connection):
+    def __init__(self, conn: sqlite3.Connection) -> None:
         self._pairs: dict[str, set[str]] = {}
         tables = table_names(conn)
         pairs = []
@@ -175,13 +186,8 @@ class Identities:
                 self._pairs.setdefault(lid, set()).add(phone)
 
     def aliases(self, jid: str) -> set[str]:
+        """The JID itself plus its linked phone JID or LID, if WhatsApp knows them."""
         return {jid} | self._pairs.get(jid, set())
-
-
-def chat_index(conn: sqlite3.Connection) -> list[tuple[int, str, str]]:
-    """(Z_PK, JID, name) of every chat in the export."""
-    return [(pk, jid, name or "") for pk, jid, name in
-            conn.execute("SELECT Z_PK, ZCONTACTJID, ZPARTNERNAME FROM chats WHERE ZCONTACTJID IS NOT NULL")]
 
 
 def _identity_of(entry: str, ids: Identities) -> set[str] | None:
@@ -216,18 +222,8 @@ def _assign(sel: Selection, owners: dict[str, set[str]]) -> None:
             sel.conflicts[jid] = sorted(projects)
 
 
-def resolve(conn: sqlite3.Connection, policy: Policy) -> Selection:
-    """Turn the policy into chat JIDs using the exported index (no message text needed)."""
-    chats = chat_index(conn)
-    ids = Identities(conn)
-    sel = Selection()
-
-    for entry in policy.exclude:
-        found, _ = match(entry, chats, ids)  # excluding every homonym is the safe side
-        sel.excluded |= found
-        if not found:
-            sel.unmatched.append(f"exclude: {entry}")
-
+def _explicit(sel: Selection, policy: Policy, chats: list[tuple[int, str, str]], ids: Identities) -> set[str]:
+    """Chats named in [content] or a project's chats; returns them, ambiguous names left out."""
     explicit: set[str] = set()
     owners: dict[str, set[str]] = {}
     for entry, project in [(c, None) for c in policy.chats] + [(c, p.name) for p in policy.projects for c in p.chats]:
@@ -241,8 +237,11 @@ def resolve(conn: sqlite3.Connection, policy: Policy) -> Selection:
         for jid in found if project else ():
             owners.setdefault(jid, set()).add(project)
     _assign(sel, owners)
+    return explicit
 
-    # Name patterns: below explicit chats, above people.
+
+def _patterns(sel: Selection, policy: Policy, chats: list[tuple[int, str, str]], explicit: set[str]) -> set[str]:
+    """Chats a project's name pattern matches (below explicit chats, above people); returns them."""
     rules = [(re.compile(p, re.IGNORECASE), p, proj.name) for proj in policy.projects for p in proj.patterns]
     by_pattern: dict[str, set[str]] = {}
     for _, jid, name in chats:
@@ -253,8 +252,12 @@ def resolve(conn: sqlite3.Connection, policy: Policy) -> Selection:
                 by_pattern.setdefault(jid, set()).add(project)
                 sel.via_pattern.setdefault(jid, pattern)
     _assign(sel, by_pattern)
-    claimed = explicit | set(by_pattern)
+    return set(by_pattern)
 
+
+def _people(sel: Selection, conn: sqlite3.Connection, policy: Policy, chats: list[tuple[int, str, str]],
+            ids: Identities, claimed: set[str]) -> None:
+    """Groups where a "people" entry is an active member, unless an explicit chat or a pattern claimed them."""
     member_cols = {r[1] for r in conn.execute("PRAGMA table_info(group_members)")}
     members = []
     if "ZMEMBERJID" in member_cols:
@@ -281,5 +284,19 @@ def resolve(conn: sqlite3.Connection, policy: Policy) -> Selection:
                     by_people.setdefault(jid, set()).add(project)
     _assign(sel, by_people)
 
+
+def resolve(conn: sqlite3.Connection, policy: Policy) -> Selection:
+    """Turn the policy into chat JIDs using the exported index (no message text needed)."""
+    chats = chat_index(conn)
+    ids = Identities(conn)
+    sel = Selection()
+    for entry in policy.exclude:
+        found, _ = match(entry, chats, ids)  # excluding every homonym is the safe side
+        sel.excluded |= found
+        if not found:
+            sel.unmatched.append(f"exclude: {entry}")
+    explicit = _explicit(sel, policy, chats, ids)
+    claimed = explicit | _patterns(sel, policy, chats, explicit)
+    _people(sel, conn, policy, chats, ids, claimed)
     sel.content = (sel.content | claimed) - sel.excluded
     return sel

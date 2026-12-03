@@ -9,8 +9,9 @@ import subprocess
 import pytest
 from conftest import REPO, cd
 
-from whatsapp_context import exporter, transcripts
-from whatsapp_context.store import Store, connect
+from whatsapp_context import exporter, transcripts, voice
+from whatsapp_context.db import connect
+from whatsapp_context.store import Store
 
 FAKE_TRANSCRIBER = """#!/bin/sh
 locale="$1"; shift
@@ -22,7 +23,7 @@ done
 """
 
 
-def voice(env, pk: int, chat: int, path: str | None, seconds: float = 23, content: bytes | None = b"OggS fake"):
+def voice_note(env, pk: int, chat: int, path: str | None, seconds: float = 23, content: bytes | None = b"OggS fake"):
     """A voice note (ZMESSAGETYPE 3) with its media row and, when `content` is given, its file on disk."""
     env["writer"].execute("INSERT INTO ZWAMEDIAITEM VALUES (?, ?, NULL, ?, NULL, NULL, NULL, ?)",
                           (pk + 100, pk, path, seconds))
@@ -49,18 +50,18 @@ def voice_env(env, tmp_path, monkeypatch):
 
 
 def test_helper_copies_only_allowed_voice_notes(env):
-    ok = voice(env, 20, 1, "Media/111/nota.opus")
-    other_chat = voice(env, 21, 3, "Media/222/nota.opus")  # Familia: metadata only
-    excluded = voice(env, 22, 7, "Media/444/nota.opus")
-    escape = voice(env, 23, 1, "../ChatStorage.sqlite", content=None)
-    link = voice(env, 24, 1, "Media/111/link.opus", content=None)
+    ok = voice_note(env, 20, 1, "Media/111/nota.opus")
+    other_chat = voice_note(env, 21, 3, "Media/222/nota.opus")  # Familia: metadata only
+    excluded = voice_note(env, 22, 7, "Media/444/nota.opus")
+    escape = voice_note(env, 23, 1, "../ChatStorage.sqlite", content=None)
+    link = voice_note(env, 24, 1, "Media/111/link.opus", content=None)
     (env["source"] / "Message" / "Media" / "111" / "link.opus").symlink_to(env["source"] / "ChatStorage.sqlite")
-    pdf = voice(env, 25, 1, "Media/111/nota.pdf")
-    missing = voice(env, 26, 1, "Media/111/missing.opus", content=None)
-    big = voice(env, 27, 1, "Media/111/big.opus", content=b"")
+    pdf = voice_note(env, 25, 1, "Media/111/nota.pdf")
+    missing = voice_note(env, 26, 1, "Media/111/missing.opus", content=None)
+    big = voice_note(env, 27, 1, "Media/111/big.opus", content=b"")
     os.truncate(env["source"] / "Message" / "Media" / "111" / "big.opus", 17 << 20)
     exporter.refresh()
-    result = exporter.copy_audio({pk: f"V{pk}" for pk in [ok, other_chat, excluded, escape, link, pdf, missing, big]})
+    result = voice.copy_audio({pk: f"V{pk}" for pk in [ok, other_chat, excluded, escape, link, pdf, missing, big]})
     assert result["ok"] and [c["pk"] for c in result["copied"]] == [ok]
     reasons = {s["pk"]: s["reason"] for s in result["skipped"]}
     assert reasons[other_chat] == reasons[excluded] == "not an allowed voice note"
@@ -74,36 +75,36 @@ def test_helper_copies_only_allowed_voice_notes(env):
 
 
 def test_transcription_is_off_until_the_policy_names_a_language(env):
-    voice(env, 20, 1, "Media/111/nota.opus")
+    voice_note(env, 20, 1, "Media/111/nota.opus")
     with pytest.raises(ValueError, match="Transcription is off"):
-        exporter.transcribe("Grupo Proyecto")
+        voice.transcribe("Grupo Proyecto")
 
 
 def test_only_text_is_kept_and_audio_copies_are_deleted(voice_env):
-    voice(voice_env, 20, 1, "Media/111/nota.opus", seconds=83)
-    voice(voice_env, 26, 1, "Media/111/missing.opus", content=None)
-    out = exporter.transcribe("Grupo Proyecto")
+    voice_note(voice_env, 20, 1, "Media/111/nota.opus", seconds=83)
+    voice_note(voice_env, 26, 1, "Media/111/missing.opus", content=None)
+    out = voice.transcribe("Grupo Proyecto")
     assert "Transcribed 1 voice note on this Mac (es-ES)" in out and "1 voice note not downloaded" in out
     assert "[audio 1:23 · transcribed on this Mac, es-ES, may contain errors] nota de voz 20.opus" in out
-    assert "[audio 0:23 · not transcribed]" in out  # WhatsApp lists a path, but the file is gone
+    assert "[audio 0:23 · not downloaded on this Mac]" in out  # WhatsApp lists a path, but the file is gone
     assert voice_env["seen"].read_text().strip().endswith("audio/20.opus")  # the copy existed while transcribing
     assert list((voice_env["data"] / "audio").iterdir()) == []
     assert stat.S_IMODE(transcripts.cache_file().stat().st_mode) == 0o600
-    again = exporter.transcribe("Grupo Proyecto")
+    again = voice.transcribe("Grupo Proyecto")
     assert "Transcribed 0 voice notes" in again and "1 already had a transcript" in again
     assert voice_env["seen"].read_text().count("20.opus") == 1  # cached: never copied twice
 
 
 def test_search_finds_words_inside_transcripts(voice_env):
-    voice(voice_env, 20, 1, "Media/111/nota.opus")
-    exporter.transcribe("Grupo Proyecto")
+    voice_note(voice_env, 20, 1, "Media/111/nota.opus")
+    voice.transcribe("Grupo Proyecto")
     with connect() as conn:
         assert "nota de voz 20.opus" in Store(conn).search("nota de voz")
 
 
 def test_excluding_a_chat_prunes_its_transcripts(voice_env):
-    voice(voice_env, 20, 1, "Media/111/nota.opus")
-    exporter.transcribe("Grupo Proyecto")
+    voice_note(voice_env, 20, 1, "Media/111/nota.opus")
+    voice.transcribe("Grupo Proyecto")
     assert set(transcripts.load()) == {20}
     policy = voice_env["policy"].read_text().replace('chats = ["Grupo excluido con Ana"]',
                                                      'chats = ["Grupo excluido con Ana", "Grupo Proyecto"]')
@@ -117,10 +118,21 @@ def test_transcriber_errors_are_reported_and_copies_still_deleted(voice_env, tmp
     broken.write_text('#!/bin/sh\necho \'{"error":"speech model for es_ES is not installed"}\'\n')
     broken.chmod(0o755)
     monkeypatch.setenv("WA_TRANSCRIBER", str(broken))
-    voice(voice_env, 20, 1, "Media/111/nota.opus")
+    voice_note(voice_env, 20, 1, "Media/111/nota.opus")
     with pytest.raises(exporter.ExportError, match="not installed"):
-        exporter.transcribe("Grupo Proyecto")
+        voice.transcribe("Grupo Proyecto")
     assert list((voice_env["data"] / "audio").iterdir()) == []
+
+
+def test_a_transcriber_that_dies_silently_is_reported(voice_env, tmp_path, monkeypatch):
+    crashing = tmp_path / "bin" / "crashing"
+    crashing.write_text("#!/bin/sh\necho 'dyld: missing symbol' >&2\nexit 134\n")
+    crashing.chmod(0o755)
+    monkeypatch.setenv("WA_TRANSCRIBER", str(crashing))
+    voice_note(voice_env, 20, 1, "Media/111/nota.opus")
+    with pytest.raises(exporter.ExportError, match="exit code 134.*dyld: missing symbol"):
+        voice.transcribe("Grupo Proyecto")
+    assert list((voice_env["data"] / "audio").iterdir()) == [] and transcripts.load() == {}
 
 
 def test_transcribe_option_must_be_a_language(env):
@@ -146,12 +158,12 @@ def test_apple_engine_transcribes_synthetic_spanish(tmp_path, helper_binary):
 
 
 def test_helper_never_writes_through_a_swapped_audio_folder(env, tmp_path):
-    ok = voice(env, 20, 1, "Media/111/nota.opus")
+    ok = voice_note(env, 20, 1, "Media/111/nota.opus")
     exporter.refresh()
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     (env["data"] / "audio").symlink_to(elsewhere)
-    result = exporter.copy_audio({ok: f"V{ok}"})
+    result = voice.copy_audio({ok: f"V{ok}"})
     assert not result["ok"] and list(elsewhere.iterdir()) == []
 
 
@@ -159,21 +171,21 @@ def test_helper_rejects_notes_reached_through_a_linked_folder_or_fifo(env, tmp_p
     outside = tmp_path / "outside"
     outside.mkdir()
     (outside / "nota.opus").write_bytes(b"OggS outside")
-    linked = voice(env, 20, 1, "Media/333/nota.opus", content=None)
+    linked = voice_note(env, 20, 1, "Media/333/nota.opus", content=None)
     (env["source"] / "Message" / "Media").mkdir(parents=True, exist_ok=True)
     (env["source"] / "Message" / "Media" / "333").symlink_to(outside)
-    fifo = voice(env, 21, 1, "Media/111/fifo.opus", content=None)
+    fifo = voice_note(env, 21, 1, "Media/111/fifo.opus", content=None)
     (env["source"] / "Message" / "Media" / "111").mkdir(parents=True, exist_ok=True)
     os.mkfifo(env["source"] / "Message" / "Media" / "111" / "fifo.opus")
     exporter.refresh()
-    result = exporter.copy_audio({linked: f"V{linked}", fifo: f"V{fifo}"})  # the FIFO does not block it
+    result = voice.copy_audio({linked: f"V{linked}", fifo: f"V{fifo}"})  # the FIFO does not block it
     assert result["ok"] and result["copied"] == []
     assert list((env["data"] / "audio").iterdir()) == []
 
 
 def test_a_revoke_during_transcription_wins(voice_env, monkeypatch):
-    voice(voice_env, 20, 1, "Media/111/nota.opus")
-    real = exporter._transcriber_lines
+    voice_note(voice_env, 20, 1, "Media/111/nota.opus")
+    real = voice._transcriber_run
 
     def revoke_meanwhile(args, timeout):
         items = real(args, timeout)
@@ -183,15 +195,15 @@ def test_a_revoke_during_transcription_wins(voice_env, monkeypatch):
         assert exporter.refresh()["ok"]
         return items
 
-    monkeypatch.setattr(exporter, "_transcriber_lines", revoke_meanwhile)
+    monkeypatch.setattr(voice, "_transcriber_run", revoke_meanwhile)
     with pytest.raises(LookupError):  # the chat is gone by the time the answer is rendered
-        exporter.transcribe("Grupo Proyecto")
+        voice.transcribe("Grupo Proyecto")
     assert transcripts.load() == {}
 
 
 def test_a_reused_message_id_does_not_inherit_a_transcript(voice_env):
-    voice(voice_env, 20, 1, "Media/111/nota.opus")
-    exporter.transcribe("Grupo Proyecto")
+    voice_note(voice_env, 20, 1, "Media/111/nota.opus")
+    voice.transcribe("Grupo Proyecto")
     voice_env["writer"].execute("UPDATE ZWAMESSAGE SET ZSTANZAID = 'OTHER' WHERE Z_PK = 20")  # a restored database
     voice_env["writer"].commit()
     assert exporter.refresh()["ok"]
@@ -201,9 +213,9 @@ def test_a_reused_message_id_does_not_inherit_a_transcript(voice_env):
 
 
 def test_the_helper_checks_the_stanza_id_too(voice_env):
-    voice(voice_env, 20, 1, "Media/111/nota.opus")
+    voice_note(voice_env, 20, 1, "Media/111/nota.opus")
     exporter.refresh()  # the export still knows message 20 as V20
     voice_env["writer"].execute("UPDATE ZWAMESSAGE SET ZSTANZAID = 'OTHER' WHERE Z_PK = 20")
     voice_env["writer"].commit()
-    result = exporter.copy_audio({20: "V20"})
+    result = voice.copy_audio({20: "V20"})
     assert result["copied"] == [] and result["skipped"][0]["reason"] == "not an allowed voice note"

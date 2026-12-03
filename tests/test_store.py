@@ -4,7 +4,8 @@ import pytest
 from conftest import ANA_PN, CARMEN_LID
 
 from whatsapp_context import exporter
-from whatsapp_context.store import ChatNotFound, Store, connect
+from whatsapp_context.db import connect
+from whatsapp_context.store import ChatNotFound, Store
 from whatsapp_context.text import from_coredata, parse_local, to_coredata
 
 

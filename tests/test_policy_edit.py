@@ -3,8 +3,9 @@
 import pytest
 
 from whatsapp_context import exporter, paths, policy_edit
+from whatsapp_context.db import connect
 from whatsapp_context.paths import claude_file
-from whatsapp_context.store import ChatNotFound, Store, connect
+from whatsapp_context.store import ChatNotFound, Store
 
 PROJECTS = """
 [projects."Investigación Ana"]

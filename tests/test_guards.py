@@ -23,15 +23,17 @@ LINE_CEILINGS = {
     "scripts/setup.sh": 112,
     "src/whatsapp_context/__init__.py": 0,
     "src/whatsapp_context/cli.py": 91,
-    "src/whatsapp_context/exporter.py": 353,
+    "src/whatsapp_context/db.py": 100,
+    "src/whatsapp_context/exporter.py": 252,
     "src/whatsapp_context/mcp_server.py": 183,
     "src/whatsapp_context/paths.py": 78,
     "src/whatsapp_context/policy.py": 302,
     "src/whatsapp_context/policy_edit.py": 166,
-    "src/whatsapp_context/store.py": 400,
-    "src/whatsapp_context/transcripts.py": 134,
-    "transcriber/main.swift": 92,
+    "src/whatsapp_context/store.py": 374,
     "src/whatsapp_context/text.py": 133,
+    "src/whatsapp_context/transcripts.py": 134,
+    "src/whatsapp_context/voice.py": 248,
+    "transcriber/main.swift": 92,
 }
 WATCHED = ["src/whatsapp_context/*.py", "scripts/*", "helper/main.swift", "transcriber/main.swift"]
 PYTHON = ["src/whatsapp_context/*.py", "scripts/*.py"]
@@ -131,10 +133,6 @@ def doc_problems(kind: str) -> list[str]:
             if target and not re.match(r"^[a-z][\w+.-]*:", target) and not (path.parent / target).exists():
                 problems.append(f"{name}: {link}")
     return problems
-
-
-# Stale references the docs still carry after `make register-desktop-wait` was folded into
-# `make register-desktop`. Tolerated only until the docs are updated; never add to this set.
 
 
 @pytest.mark.parametrize("kind", ["make", "wa", "toml", "links"])

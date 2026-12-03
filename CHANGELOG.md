@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.4.0
+
+WAExport stays at 0.3.0: no new Full Disk Access grant. Restart your assistants **before** adding
+`auto_transcribe` to the policy: a server still running 0.3 rejects the new key.
+
+- After the messages of a chat, a `Voice notes:` line says how many voice notes have no transcript and
+  why (not transcribed yet, not downloaded on this Mac, longer than 15 min, or transcription off), so the
+  assistant can offer `whatsapp_transcribe`. The inbox counts voice notes to transcribe per chat.
+- `[options] auto_transcribe = N` (0 to 20, off by default): reading a chat (`whatsapp_messages`,
+  `wa read`) first transcribes its N newest voice notes without a transcript. Each note is transcribed
+  once and kept as text, and notes already done never take a slot, so each read moves on to older ones.
+  A read starts no new work after 45 s, including any wait for another transcription (a copy already
+  under way finishes, and finished text waits for an export in progress to be saved). This never blocks the read; any problem is reported above the messages instead.
+- A voice note that cannot be copied or transcribed is left alone for a day (one not downloaded yet, for an
+  hour), and one too slow to finish within a read is left to `whatsapp_transcribe`, so no note takes every
+  slot; the messages and the `Voice notes:` line say so.
+- Transcriptions check the cache again once they hold the lock, so two reads at once never transcribe the
+  same note twice.
+- Docs: the README (English and Spanish) is redesigned, with diagrams of how it works and of voice notes.
+
+Fixes:
+
+- A failed export (for example, WAExport without Full Disk Access) is a clear error in `wa` and the MCP
+  tools instead of a crash.
+- An invalid `since` or `until` date gets a clear message ('YYYY-MM-DD' or 'YYYY-MM-DD HH:MM').
+- Voice notes without a message ID, which cannot hold a transcript, are named as such instead of being
+  offered for transcription.
+- When `wa-transcribe` crashes, the error says so.
+
 ## 0.3.0
 
 **This release changes WAExport.** After `git pull`, run `make setup`; at its Full Disk Access step,

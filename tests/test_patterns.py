@@ -4,9 +4,10 @@ import pytest
 from conftest import cd
 
 from whatsapp_context import exporter, paths, policy_edit
+from whatsapp_context.db import connect
 from whatsapp_context.paths import claude_file
 from whatsapp_context.policy import load_policy
-from whatsapp_context.store import Store, connect
+from whatsapp_context.store import Store
 
 
 def _use(env, policy: str) -> None:
