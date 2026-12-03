@@ -17,7 +17,9 @@ it does not, and how to report a problem.
 - **Voice notes stay on the Mac and are not kept.** Transcription is off by default. When asked, WAExport
   copies only allowed, downloaded voice notes inside the policy's window (no other files, no links, no
   path outside WhatsApp's container), `wa-transcribe` reads them with Apple's on-device engine and the
-  copies are deleted. Only the text is cached, `0600`, and pruned with the export.
+  copies are deleted. Only the text is cached, `0600`, and pruned with the export. With
+  `auto_transcribe`, reading a chat does this too (for its newest notes, up to 20): the read then also
+  writes that cache, though the tool is still marked read-only.
 - **Private files.** The export folder is `0700`; policy files are written `0600`; all are git-ignored.
 - **It cannot send.** No send tool, no automation, no unofficial protocol.
 - **Policy changes from the chat** go only to `config/policy-claude.toml`, by JID (a renamed or

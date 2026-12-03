@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.0
+
+WAExport does not change: no new Full Disk Access grant. Restart your assistants **before** adding
+`auto_transcribe` to the policy: a server still running 0.3 rejects the new key.
+
+- After the messages of a chat, a `Voice notes:` line says how many voice notes have no transcript and
+  why (not transcribed yet, not downloaded on this Mac, longer than 15 min, or transcription off), so the
+  assistant can offer `whatsapp_transcribe`. The inbox counts voice notes to transcribe per chat.
+- `[options] auto_transcribe = N` (0 to 20, off by default): reading a chat (`whatsapp_messages`,
+  `wa read`) first transcribes its N newest voice notes without a transcript. Each note is transcribed
+  once and kept as text; a problem never blocks the read, it is reported above the messages.
+
 ## 0.3.0
 
 **This release changes WAExport.** After `git pull`, run `make setup`; at its Full Disk Access step,

@@ -19,7 +19,7 @@ from pathlib import Path
 
 from . import paths, transcripts
 from .policy import load_policy, resolve
-from .store import Store, check_schema, connect, exported_at, latest_message
+from .store import TRANSCRIBE_MAX_SECONDS, ChatNotFound, Store, check_schema, connect, exported_at, latest_message
 from .text import LOCAL, fmt, plural, to_coredata
 
 STALE_AFTER_MINUTES = 15
@@ -250,7 +250,6 @@ def with_canary(text: str, exposed: bool | None = None) -> str:
     return f"{CANARY_WARNING}\n{text}" if exposed else text
 
 
-TRANSCRIBE_MAX_SECONDS = 15 * 60
 TRANSCRIBE_OFF = ('Transcription is off: set [options] transcribe = "es-ES" (your language) in '
                   "config/policy.toml.")
 
@@ -290,6 +289,31 @@ def transcribe(chat: str, since: datetime | None = None, until: datetime | None 
 
     WAExport copies only the notes still missing a transcript; the copies are deleted afterwards and only
     the text is kept. Returns a summary followed by the chat with its transcripts."""
+    lines = transcribe_notes(chat, since, until, limit)
+    with connect() as conn:
+        return "\n".join(lines) + "\n\n" + Store(conn).messages(chat, since, until)
+
+
+def auto_transcribe(chat: str, since: datetime | None = None, until: datetime | None = None) -> str:
+    """Before a chat is read: transcribe its newest voice notes if [options] auto_transcribe asks for it.
+
+    Returns a note for the reader ("" when there is nothing to say). It never fails the read itself."""
+    try:
+        policy = load_policy(paths.policy_file())
+        if not policy.auto_transcribe:
+            return ""
+        lines = transcribe_notes(chat, since, until, policy.auto_transcribe)
+    except ChatNotFound:
+        return ""  # the read reports it
+    except (ExportError, ValueError, OSError, sqlite3.Error, subprocess.TimeoutExpired) as exc:
+        return f"Voice notes were not transcribed automatically: {exc}"
+    # Notes not downloaded or too long are listed under the messages already; say only what this read did.
+    said = [line for line in lines if line.startswith("Transcribed") or "could not be transcribed" in line]
+    return "" if said == [lines[0]] and lines[0].startswith("Transcribed 0 ") else "\n".join(said)
+
+
+def transcribe_notes(chat: str, since: datetime | None, until: datetime | None, limit: int) -> list[str]:
+    """Transcribe the newest `limit` voice notes of a chat that have no transcript; returns a summary."""
     status = ensure_fresh()
     if not status.get("ok"):
         raise ExportError(f"Could not refresh: {status.get('error', 'unknown error')}")
@@ -309,8 +333,7 @@ def transcribe(chat: str, since: datetime | None = None, until: datetime | None 
         with _lock("transcribe.lock"):  # one run at a time: they share data/audio
             done, failed, gone = _transcribe(todo, locale, audio)
         not_downloaded += gone
-    lines = [
-f"Transcribed {plural(len(done), 'voice note')} on this Mac ({locale}); "
+    lines = [f"Transcribed {plural(len(done), 'voice note')} on this Mac ({locale}); "
              f"{len(notes) - len(todo) - len(missing) - len(too_long)} already had a transcript."]
     if not_downloaded:
         lines.append(f"{plural(not_downloaded, 'voice note')} not downloaded on this Mac: play them once in WhatsApp.")
@@ -318,8 +341,7 @@ f"Transcribed {plural(len(done), 'voice note')} on this Mac ({locale}); "
         lines.append(f"{plural(len(too_long), 'voice note')} longer than {TRANSCRIBE_MAX_SECONDS // 60} min skipped.")
     if failed:
         lines.append(f"{plural(failed, 'voice note')} could not be transcribed.")
-    with connect() as conn:
-        return "\n".join(lines) + "\n\n" + Store(conn).messages(chat, since, until)
+    return lines
 
 
 def _transcribe(todo: list, locale: str, audio: Path) -> tuple[list[dict], int, int]:

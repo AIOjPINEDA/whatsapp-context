@@ -21,6 +21,7 @@ TYPES = {0: None, 1: "image", 2: "video", 3: "audio", 4: "contact", 5: "location
          46: "poll", 54: "video note", 59: "call", 66: "album"}
 CAPTIONED = {1, 2, 3, 11, 15, 54}
 AUDIO = 3
+TRANSCRIBE_MAX_SECONDS = 15 * 60  # longer voice notes are never transcribed
 SYSTEM = {6, 10}
 NOT_A_REPLY = SYSTEM | {14}
 
@@ -288,7 +289,31 @@ class Store:
                     "share people." if jid.endswith(GROUP) else
                     'one-to-one chat: it may mix topics; assign each message to its project or mark it "unassigned".')
             header += f"\nProject: {project}{self._where(project)}. One project per session: {rule}"
-        return "\n".join([header, *lines]) if lines else header + "\n(no messages in that range)"
+        body = "\n".join([header, *lines]) if lines else header + "\n(no messages in that range)"
+        return body + self._voice_footer(rows)
+
+    def _voice_footer(self, rows: list[sqlite3.Row]) -> str:
+        """Says which voice notes in these messages have no transcript, and why, so the assistant can offer one."""
+        pending = missing = long = 0
+        for r in rows:
+            if r["ZMESSAGETYPE"] != AUDIO or self.transcript(r["Z_PK"], r["ZSTANZAID"]):
+                continue
+            if not r["media_path"]:
+                missing += 1
+            elif (r["media_seconds"] or 0) > TRANSCRIBE_MAX_SECONDS:
+                long += 1
+            else:
+                pending += 1
+        parts = []
+        if pending:
+            how = ("whatsapp_transcribe can transcribe them on this Mac" if self.policy.transcribe
+                   else "transcription is off ([options] transcribe in config/policy.toml)")
+            parts.append(f"{plural(pending, 'voice note')} not transcribed: {how}")
+        if missing:
+            parts.append(f"{plural(missing, 'voice note')} not downloaded on this Mac (play them once in WhatsApp)")
+        if long:
+            parts.append(f"{plural(long, 'voice note')} over {TRANSCRIBE_MAX_SECONDS // 60} min, not transcribed")
+        return "\n\nVoice notes: " + "; ".join(parts) + "." if parts else ""
 
     def _one_project(self, query: str) -> str:
         names = sorted(set(self.sel.project_of.values()))
@@ -349,6 +374,12 @@ class Store:
                     f"SELECT ZISFROMME FROM messages WHERE ZCHATSESSION = ? AND ZMESSAGETYPE NOT IN ({skip}) "
                     "ORDER BY ZMESSAGEDATE DESC LIMIT 1", (row["Z_PK"],)).fetchone()
                 pending = " · awaiting your reply" if last_msg and not last_msg[0] else ""
+                (voice,) = self.conn.execute(
+                    "SELECT count(*) FROM messages m JOIN media mi ON mi.Z_PK = m.ZMEDIAITEM "
+                    "WHERE m.ZCHATSESSION = ? AND m.ZMESSAGEDATE >= ? AND m.ZMESSAGETYPE = ? "
+                    "AND mi.ZMEDIALOCALPATH IS NOT NULL AND transcript(m.Z_PK, m.ZSTANZAID) IS NULL",
+                    (row["Z_PK"], since, AUDIO)).fetchone()
+                pending += f" · {plural(voice, 'voice note')} not transcribed" if voice else ""
                 replied = f" · your last message {fmt(from_coredata(mine_last))}" if mine_last else ""
                 content_lines.append(f"- {self._tagged(row)} ({kind}): {new} new from others, "
                                      f"last {last}{unread_txt}{pending}{replied}")

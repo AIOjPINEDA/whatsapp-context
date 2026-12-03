@@ -113,7 +113,12 @@ transcribe = "es-ES"   # or en-US, fr-FR...
 
 Install that language's model once with `uv run wa transcribe --install` (a few hundred MB, from Apple).
 Then ask *"transcribe the voice notes in Book club since Monday"*, or run
-`uv run wa transcribe "Book club" --limit 20`.
+`uv run wa transcribe "Book club" --limit 20`. When a chat is read, a `Voice notes:` line after the messages
+says how many have no transcript yet, so the assistant can offer one; the inbox counts them too.
+
+To transcribe without asking, add `auto_transcribe = 5` (up to 20) under `[options]`: every time a chat is
+read, its 5 newest voice notes without a transcript are transcribed first. Each note is transcribed once
+and kept as text, so reading the chat again costs nothing.
 
 - Only voice notes of allowed chats, inside the policy's days, already downloaded by WhatsApp, up to
   15 minutes each and 100 per call. Nothing happens until you or the assistant ask.

@@ -21,7 +21,9 @@ PHONE = "@s.whatsapp.net"
 LID = "@lid"
 JID_RE = re.compile(r"[\w.+-]+@(g\.us|s\.whatsapp\.net|lid|broadcast)")
 
-SECTION_KEYS = {"content": {"chats", "people"}, "exclude": {"chats"}, "options": {"days", "transcribe"}}
+AUTO_TRANSCRIBE_MAX = 20  # per read: a read must stay quick
+SECTION_KEYS = {"content": {"chats", "people"}, "exclude": {"chats"},
+                "options": {"days", "transcribe", "auto_transcribe"}}
 LANGUAGE = re.compile(r"[A-Za-z]{2,3}([-_][A-Za-z0-9]{2,8})*")  # e.g. es, es-ES, pt_BR
 PROJECT_KEYS = {"context", "repo", "chats", "people", "patterns"}
 
@@ -44,6 +46,7 @@ class Policy:
     days: int = 180
     projects: tuple[Project, ...] = ()
     transcribe: str = ""  # voice-note language (e.g. "es-ES"); empty: transcription is off
+    auto_transcribe: int = 0  # voice notes to transcribe when a chat is read (0: only when asked)
 
 
 @dataclass
@@ -120,8 +123,13 @@ def parse_policy(data: dict, path: Path) -> Policy:
     transcribe = options.get("transcribe", "")
     if not isinstance(transcribe, str) or (transcribe and not LANGUAGE.fullmatch(transcribe)):
         raise ValueError(f'{path.name}: [options] "transcribe" must be a language like "es-ES", or "" (off)')
+    auto = options.get("auto_transcribe", 0)
+    if isinstance(auto, bool) or not isinstance(auto, int) or not 0 <= auto <= AUTO_TRANSCRIBE_MAX:
+        raise ValueError(f'{path.name}: [options] "auto_transcribe" must be a whole number, 0 to {AUTO_TRANSCRIBE_MAX}')
+    if auto and not transcribe:
+        raise ValueError(f'{path.name}: [options] "auto_transcribe" needs "transcribe" (the language) too')
     return Policy(_strings(content, "chats", path), _strings(content, "people", path),
-                  _strings(exclude, "chats", path), days, tuple(projects), transcribe)
+                  _strings(exclude, "chats", path), days, tuple(projects), transcribe, auto)
 
 
 def load_policy(path: Path) -> Policy:
