@@ -200,10 +200,12 @@ def _transcribe(todo: list, locale: str, deadline: float | None) -> tuple[list[d
         for s in copy.get("skipped", []):  # path but no file, unsupported, too large, unreadable...
             if s.get("pk") in by_pk:
                 skipped[(s["pk"], by_pk[s["pk"]])] = "missing" if s.get("reason") == "not downloaded" else "failed"
-        if files:
+        if files and deadline is not None and _left(deadline) < MIN_WORK:
+            timed_out = True  # the copy used the budget up: these wait for the next read, not a failure
+        elif files:
             timeout = 60 + sum(n["media_seconds"] or 0 for n in todo) / 5
             if deadline is not None:
-                timeout = min(timeout, _left(deadline, floor=5.0))
+                timeout = min(timeout, _left(deadline))
             items, timed_out = _transcriber_run([locale, *(str(audio / f) for f in files)], timeout)
             for item in items:
                 if item.get("file") not in files:

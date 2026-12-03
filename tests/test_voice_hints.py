@@ -202,3 +202,21 @@ def test_notes_that_fail_are_left_alone_so_older_ones_get_their_turn(voice_env, 
     with connect() as conn:
         out = Store(conn).messages("Grupo Proyecto")
     assert "could not be transcribed (tried again tomorrow)" in out and "[audio 0:23 · could not be transcribed]" in out
+
+
+def test_a_copy_that_ends_past_the_budget_starts_no_transcription(voice_env, monkeypatch):  # noqa: F811
+    voice_env["policy"].write_text(voice_env["policy"].read_text() + "auto_transcribe = 2\n")
+    voice_note(voice_env, 20, 1, "Media/111/nota.opus")
+    real = voice.copy_audio
+
+    def slow_copy(notes, wait=None):
+        result = real(notes, wait)
+        time.sleep(1.2)  # WAExport finishes after the budget is gone
+        return result
+
+    monkeypatch.setattr(voice, "copy_audio", slow_copy)
+    monkeypatch.setattr(voice, "AUTO_BUDGET", 1)
+    monkeypatch.setattr(voice, "MIN_WORK", 0.5)
+    note = voice.auto_transcribe("Grupo Proyecto")
+    assert "Stopped at the time limit: 1 voice note left" in note and not voice_env["seen"].exists()
+    assert not transcripts.skips() and not any(voice.paths.audio_dir().iterdir())  # not a failure, no copies left
