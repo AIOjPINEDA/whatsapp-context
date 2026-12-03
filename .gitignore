@@ -20,9 +20,16 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 build/
+dist/
+*.egg-info/
+.coverage
+htmlcov/
+.mypy_cache/
+*.log
 
 # Local overrides
 CLAUDE.local.md
 .agents.md
+.claude/
 .claude/settings.local.json
 .DS_Store
