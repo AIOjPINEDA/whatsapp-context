@@ -166,10 +166,15 @@ def transcribe_notes(chat: str, since: datetime | None, until: datetime | None, 
 
     found, deadline = states(), None if budget is None else time.monotonic() + budget
     result, gone = Transcription(locale), 0
-    if found["pending"][:limit]:
+    usable = ("pending",) if budget is not None else ("pending", "deferred")  # a manual run takes its time
+
+    def todo_of(found: dict[str, list]) -> list:
+        return [n for n in notes if any(n in found[state] for state in usable)][:limit]
+
+    if todo_of(found):
         with lock("transcribe.lock", wait=_left(deadline)):  # one run at a time: they share data/audio
             found = states()  # again: the run that held the lock may have done some of them
-            todo = found["pending"][:limit]
+            todo = todo_of(found)
             if todo and deadline is not None and _left(deadline) < MIN_WORK:
                 result.stopped = len(todo)  # the wait used the budget up: do not start copying
             elif todo:
@@ -222,6 +227,8 @@ def _transcribe(todo: list, locale: str, deadline: float | None) -> tuple[list[d
                     skipped[(pk, stanza)] = "failed"
             if not timed_out:  # it finished without a word on these: failed too
                 skipped.update({key: "failed" for key in files.values()})
+            elif files and deadline is not None:  # the note it was on is too slow for a read: let others pass
+                skipped[next(iter(files.values()))] = "deferred"
     finally:
         _empty(audio)
     # A revoke exported meanwhile must win: keep only what is still there. This waits for an export in
@@ -229,7 +236,7 @@ def _transcribe(todo: list, locale: str, deadline: float | None) -> tuple[list[d
     with lock(), connect() as conn:
         done = transcripts.save(done, conn, skipped)
     gone = sum(why == "missing" for why in skipped.values())
-    failed = len(skipped) - gone
+    failed = sum(why == "failed" for why in skipped.values())
     return done, failed, late + (len(files) if timed_out else 0), gone
 
 

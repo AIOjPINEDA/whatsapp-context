@@ -29,10 +29,10 @@ LINE_CEILINGS = {
     "src/whatsapp_context/paths.py": 78,
     "src/whatsapp_context/policy.py": 302,
     "src/whatsapp_context/policy_edit.py": 166,
-    "src/whatsapp_context/store.py": 370,
+    "src/whatsapp_context/store.py": 374,
     "src/whatsapp_context/text.py": 133,
-    "src/whatsapp_context/transcripts.py": 133,
-    "src/whatsapp_context/voice.py": 241,
+    "src/whatsapp_context/transcripts.py": 134,
+    "src/whatsapp_context/voice.py": 248,
     "transcriber/main.swift": 92,
 }
 WATCHED = ["src/whatsapp_context/*.py", "scripts/*", "helper/main.swift", "transcriber/main.swift"]

@@ -169,7 +169,8 @@ class Store:
             doubt = "; low confidence" if (cached["confidence"] or 1) < 0.5 else ""
             return f"[audio{length} · transcribed on this Mac, {cached['locale']}, may contain errors{doubt}]"
         label = {"missing": "not downloaded on this Mac", "too_long": "too long to transcribe",
-                 "failed": "could not be transcribed", "no_id": "cannot be transcribed (no message ID)"}
+                 "failed": "could not be transcribed", "deferred": "not transcribed yet (too slow for a read)",
+                 "no_id": "cannot be transcribed (no message ID)"}
         return f"[audio{length} · {label.get(self.voice_state(row), 'not transcribed')}]"
 
     def voice_notes(self, chat: str, since: datetime | None, until: datetime | None) -> list[sqlite3.Row]:
@@ -244,6 +245,9 @@ class Store:
         if states["too_long"]:
             parts.append(f"{plural(states['too_long'], 'voice note')} over "
                          f"{transcripts.TRANSCRIBE_MAX_SECONDS // 60} min, not transcribed")
+        if states["deferred"]:
+            parts.append(f"{plural(states['deferred'], 'voice note')} too slow to transcribe while reading: "
+                         "whatsapp_transcribe can do them")
         if states["failed"]:
             parts.append(f"{plural(states['failed'], 'voice note')} could not be transcribed (tried again tomorrow)")
         if states["no_id"]:

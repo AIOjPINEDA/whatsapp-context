@@ -181,7 +181,7 @@ uv run wa transcribe --install
 | Cuándo | *«transcribe las notas de voz de Club de lectura»* o `uv run wa transcribe "Club de lectura"` | Cada vez que se lee un chat |
 | Por ejecución | Hasta 100 notas (20 por defecto) | Hasta N recientes sin transcripción; la lectura siguiente sigue con las anteriores |
 | Tiempo | Lo que haga falta | Una lectura no empieza trabajo nuevo pasados **45 s**; lo que falte queda para la siguiente |
-| Fallos | Se informan | Una nota que falla espera un día (una sin descargar, una hora), así las anteriores tienen su turno |
+| Fallos | Se informan | Una nota que falla espera un día (una sin descargar, una hora; una demasiado lenta para una lectura queda para `whatsapp_transcribe`), así las anteriores tienen su turno |
 
 - **Se transcribe una vez y queda guardado.** El texto vive en `transcripts.sqlite` (`0600`); las copias de
   audio se borran al momento. Una transcripción se va cuando su mensaje sale de la exportación (revocado,

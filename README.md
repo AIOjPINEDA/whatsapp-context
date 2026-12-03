@@ -181,7 +181,7 @@ uv run wa transcribe --install
 | Trigger | *"transcribe the voice notes in Book club"* or `uv run wa transcribe "Book club"` | Every time a chat is read |
 | Per run | Up to 100 notes (default 20) | Up to N newest without a transcript; the next read moves on to older ones |
 | Time | As long as needed | A read starts no new work after **45 s**; what is left goes to the next read |
-| Failures | Reported | A note that fails waits a day (an undownloaded one, an hour), so older notes get their turn |
+| Failures | Reported | A note that fails waits a day (an undownloaded one, an hour; one too slow for a read is left to `whatsapp_transcribe`), so older notes get their turn |
 
 - **Transcribed once, kept as text.** Text lives in `transcripts.sqlite` (`0600`); audio copies are
   deleted at once. A transcript goes when its message leaves the export (revoked, excluded, older than `days`).

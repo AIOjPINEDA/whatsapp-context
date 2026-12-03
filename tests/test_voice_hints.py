@@ -267,3 +267,25 @@ def test_finished_text_waits_for_an_export_in_progress_instead_of_being_lost(voi
     monkeypatch.setattr(voice, "MIN_WORK", 0)
     result = voice.transcribe_notes("Grupo Proyecto", None, None, 5, budget=1.2)
     assert result.done == 1 and set(transcripts.load()) == {20}
+
+
+def test_a_note_too_slow_for_a_read_lets_older_ones_through(voice_env, tmp_path, monkeypatch):  # noqa: F811
+    slow = tmp_path / "bin" / "slow22"  # hangs on nota22, transcribes the rest at once
+    slow.write_text("#!/bin/sh\nshift\nfor f in \"$@\"; do b=$(basename \"$f\"); "
+                    "case $b in *22*) exec sleep 30;; esac; "
+                    "printf '{\"file\":\"%s\",\"text\":\"hola\"}\\n' \"$b\"; done\n")
+    slow.chmod(0o755)
+    monkeypatch.setenv("WA_TRANSCRIBER", str(slow))
+    voice_env["policy"].write_text(voice_env["policy"].read_text() + "auto_transcribe = 1\n")
+    for pk in (21, 22):
+        voice_note(voice_env, pk, 1, f"Media/111/nota{pk}.opus")
+    monkeypatch.setattr(voice, "AUTO_BUDGET", 3)
+    monkeypatch.setattr(voice, "MIN_WORK", 0)
+    assert "Stopped at the time limit: 1 voice note" in voice.auto_transcribe("Grupo Proyecto")  # 22 hangs
+    assert "Transcribed 1 voice note" in voice.auto_transcribe("Grupo Proyecto")  # 21 gets its turn
+    with connect() as conn:
+        assert "too slow to transcribe while reading: whatsapp_transcribe" in Store(conn).messages("Grupo Proyecto")
+    taken = []
+    monkeypatch.setattr(voice, "_transcribe", lambda todo, locale, deadline: (taken.extend(todo), ([], 0, 0, 0))[1])
+    voice.transcribe_notes("Grupo Proyecto", None, None, 5)  # whatsapp_transcribe still takes it
+    assert [n["Z_PK"] for n in taken] == [22]

@@ -23,7 +23,8 @@ SCHEMA = """CREATE TABLE IF NOT EXISTS transcripts (
     created TEXT);
 CREATE TABLE IF NOT EXISTS skipped (pk INTEGER PRIMARY KEY, stanza TEXT NOT NULL, reason TEXT, until TEXT)"""
 # A note that failed waits before it is tried again, so it does not take every auto_transcribe slot.
-RETRY_AFTER = {"missing": timedelta(hours=1), "failed": timedelta(days=1)}
+# "deferred": a read ran out of time on it; reads skip it for a day, whatsapp_transcribe does not.
+RETRY_AFTER = {"missing": timedelta(hours=1), "failed": timedelta(days=1), "deferred": timedelta(days=1)}
 
 
 def cache_file() -> Path:
@@ -56,7 +57,7 @@ def load() -> dict[int, sqlite3.Row]:
 
 
 def skips() -> dict[tuple[int, str], str]:
-    """Notes that recently could not be copied ("missing") or transcribed ("failed"), by (Z_PK, stanza)."""
+    """Notes recently not copied ("missing"), not transcribed ("failed") or too slow for a read ("deferred")."""
     if not cache_file().exists():
         return {}
     now = datetime.now(UTC).isoformat(timespec="seconds")
@@ -79,16 +80,16 @@ def voice_state(note: sqlite3.Row | Mapping, cached: sqlite3.Row | None, skipped
 
     `note` has ZSTANZAID, media_path and media_seconds; `cached` is its lookup() result and `skipped` its
     skips() entry. Returns "done", "no_id" (WAExport finds notes by stanza ID, so these can never be
-    copied), "missing" (not downloaded), "failed" (failed recently, tried again later), "too_long" or
-    "pending" (can be transcribed now)."""
+    copied), "missing" (not downloaded), "failed" (failed recently, tried again later), "too_long",
+    "deferred" (too slow for a read: left to whatsapp_transcribe for a while) or "pending"."""
     if cached is not None:
         return "done"
     if not note["ZSTANZAID"]:
         return "no_id"
     if not note["media_path"] or skipped == "missing":
         return "missing"
-    if skipped == "failed":
-        return "failed"
+    if skipped in ("failed", "deferred"):
+        return skipped
     return "too_long" if (note["media_seconds"] or 0) > TRANSCRIBE_MAX_SECONDS else "pending"
 
 
