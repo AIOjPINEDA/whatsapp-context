@@ -32,7 +32,7 @@ LINE_CEILINGS = {
     "src/whatsapp_context/store.py": 370,
     "src/whatsapp_context/text.py": 133,
     "src/whatsapp_context/transcripts.py": 133,
-    "src/whatsapp_context/voice.py": 235,
+    "src/whatsapp_context/voice.py": 240,
     "transcriber/main.swift": 92,
 }
 WATCHED = ["src/whatsapp_context/*.py", "scripts/*", "helper/main.swift", "transcriber/main.swift"]

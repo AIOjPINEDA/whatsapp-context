@@ -4,6 +4,7 @@ import threading
 import time
 from datetime import UTC, datetime
 
+import pytest
 from test_cli import wa
 from test_transcribe import voice_env, voice_note  # noqa: F401
 
@@ -220,3 +221,26 @@ def test_a_copy_that_ends_past_the_budget_starts_no_transcription(voice_env, mon
     note = voice.auto_transcribe("Grupo Proyecto")
     assert "Stopped at the time limit: 1 voice note left" in note and not voice_env["seen"].exists()
     assert not transcripts.skips() and not any(voice.paths.audio_dir().iterdir())  # not a failure, no copies left
+
+
+def test_a_copy_that_could_only_start_past_the_budget_never_starts(voice_env, monkeypatch):  # noqa: F811
+    voice_note(voice_env, 20, 1, "Media/111/nota.opus")
+    exporter.refresh()
+    monkeypatch.setattr(voice, "run_helper", lambda verb: pytest.fail("WAExport started past the budget"))
+    result = voice.copy_audio({20: "V20"}, deadline=time.monotonic() + 1)  # under MIN_WORK once the lock is held
+    assert result["copied"] == [] and result["skipped"] == [{"pk": 20, "reason": "out of time"}]
+
+
+def test_notes_waexport_ran_out_of_time_for_are_not_failures(voice_env, monkeypatch):  # noqa: F811
+    for pk in (20, 21):
+        voice_note(voice_env, pk, 1, f"Media/111/nota{pk}.opus")
+    exporter.refresh()
+    real = voice.copy_audio
+
+    def half(notes, deadline=None):
+        result = real({20: notes[20]}, deadline)
+        return {**result, "skipped": [*result["skipped"], {"pk": 21, "reason": "out of time"}]}
+
+    monkeypatch.setattr(voice, "copy_audio", half)
+    result = voice.transcribe_notes("Grupo Proyecto", None, None, 5)
+    assert (result.done, result.failed, result.stopped) == (1, 0, 1) and not transcripts.skips()

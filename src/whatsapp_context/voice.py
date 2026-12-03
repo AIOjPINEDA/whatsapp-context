@@ -59,12 +59,15 @@ class Transcription:
         return lines
 
 
-def copy_audio(notes: dict[int, str], wait: float | None = None) -> dict:
+def copy_audio(notes: dict[int, str], deadline: float | None = None) -> dict:
     """Have WAExport copy these voice notes ({Z_PK: stanza ID}) into data/audio; it re-checks each one.
 
-    Not cut short by a deadline: WAExport keeps its own (100 s), and the copies must be done before
-    anyone deletes them. Only the wait for an export in progress is bounded, by `wait`."""
-    with lock(wait=wait):
+    A copy that starts is not cut short: WAExport keeps its own deadline (100 s), and the copies must be done
+    before anyone deletes them. With `deadline` (time.monotonic()), it waits for an export in progress only
+    until then, and starts no copy with less than MIN_WORK seconds left: every note is "out of time"."""
+    with lock(wait=_left(deadline)):
+        if deadline is not None and _left(deadline) < MIN_WORK:
+            return {"ok": True, "copied": [], "skipped": [{"pk": pk, "reason": "out of time"} for pk in notes]}
         request = {"notes": [{"pk": pk, "stanza": stanza} for pk, stanza in notes.items()]}
         paths.write_private(paths.audio_request_file(), json.dumps(request))
         try:
@@ -189,16 +192,18 @@ def _transcribe(todo: list, locale: str, deadline: float | None) -> tuple[list[d
     copied or transcribed are recorded so that later runs leave them alone for a while."""
     done: list[dict] = []
     skipped: dict[tuple[int, str], str] = {}
-    audio, timed_out, files = paths.audio_dir(), False, {}
+    audio, timed_out, files, late = paths.audio_dir(), False, {}, 0
     try:
         _empty(audio)  # leftovers of an interrupted run
-        copy = copy_audio({n["Z_PK"]: n["ZSTANZAID"] for n in todo}, wait=_left(deadline))
+        copy = copy_audio({n["Z_PK"]: n["ZSTANZAID"] for n in todo}, deadline)
         if not copy.get("ok"):
             raise ExportError(f"WAExport could not copy the voice notes: {copy.get('error', 'unknown error')}")
         files = {c["file"]: (c["pk"], c["stanza"]) for c in copy.get("copied", [])}
         by_pk = {n["Z_PK"]: n["ZSTANZAID"] for n in todo}
-        for s in copy.get("skipped", []):  # path but no file, unsupported, too large, unreadable...
-            if s.get("pk") in by_pk:
+        for s in copy.get("skipped", []):  # path but no file, unsupported, too large, unreadable, out of time
+            if s.get("reason") == "out of time":
+                late += 1  # never reached: the next read tries again
+            elif s.get("pk") in by_pk:
                 skipped[(s["pk"], by_pk[s["pk"]])] = "missing" if s.get("reason") == "not downloaded" else "failed"
         if files and deadline is not None and _left(deadline) < MIN_WORK:
             timed_out = True  # the copy used the budget up: these wait for the next read, not a failure
@@ -224,7 +229,7 @@ def _transcribe(todo: list, locale: str, deadline: float | None) -> tuple[list[d
         done = transcripts.save(done, conn, skipped)
     gone = sum(why == "missing" for why in skipped.values())
     failed = len(skipped) - gone
-    return done, failed, len(files) if timed_out else 0, gone
+    return done, failed, late + (len(files) if timed_out else 0), gone
 
 
 def _empty(folder: Path) -> None:
