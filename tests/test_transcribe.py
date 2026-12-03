@@ -173,7 +173,7 @@ def test_helper_rejects_notes_reached_through_a_linked_folder_or_fifo(env, tmp_p
 
 def test_a_revoke_during_transcription_wins(voice_env, monkeypatch):
     voice(voice_env, 20, 1, "Media/111/nota.opus")
-    real = exporter._transcriber_lines
+    real = exporter._transcriber_run
 
     def revoke_meanwhile(args, timeout):
         items = real(args, timeout)
@@ -183,7 +183,7 @@ def test_a_revoke_during_transcription_wins(voice_env, monkeypatch):
         assert exporter.refresh()["ok"]
         return items
 
-    monkeypatch.setattr(exporter, "_transcriber_lines", revoke_meanwhile)
+    monkeypatch.setattr(exporter, "_transcriber_run", revoke_meanwhile)
     with pytest.raises(LookupError):  # the chat is gone by the time the answer is rendered
         exporter.transcribe("Grupo Proyecto")
     assert transcripts.load() == {}

@@ -23,7 +23,7 @@ LINE_CEILINGS = {
     "scripts/setup.sh": 112,
     "src/whatsapp_context/__init__.py": 0,
     "src/whatsapp_context/cli.py": 97,
-    "src/whatsapp_context/exporter.py": 405,
+    "src/whatsapp_context/exporter.py": 428,
     "src/whatsapp_context/mcp_server.py": 181,
     "src/whatsapp_context/paths.py": 46,
     "src/whatsapp_context/policy.py": 293,

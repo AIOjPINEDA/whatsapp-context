@@ -88,7 +88,7 @@ def test_a_run_that_waited_skips_what_the_other_run_did(voice_env):  # noqa: F81
         time.sleep(0.5)  # it has chosen its notes and now waits for the lock
         with connect() as conn:
             notes = Store(conn).voice_notes("Grupo Proyecto", None, None)
-        exporter._transcribe(notes, "es-ES", voice_env["data"] / "audio", None)
+        exporter._transcribe(notes, "es-ES", None)
     waiting.join(10)
     assert result["lines"][0].startswith("Transcribed 0 voice notes") and "1 already had" in result["lines"][0]
     assert voice_env["seen"].read_text().count("opus") == 1
@@ -111,3 +111,31 @@ def test_auto_transcribe_must_be_small_and_needs_a_language(env):
     for bad in ("auto_transcribe = 21\n", "auto_transcribe = true\n", "auto_transcribe = 3\n"):
         env["policy"].write_text(base + bad)  # the last one has no transcribe = "<language>"
         assert not exporter.refresh()["ok"]
+
+
+def test_auto_transcribe_does_not_wait_long_for_an_export(voice_env, monkeypatch):  # noqa: F811
+    voice_env["policy"].write_text(voice_env["policy"].read_text() + "auto_transcribe = 2\n")
+    voice(voice_env, 20, 1, "Media/111/nota.opus")
+    exporter.refresh()
+    monkeypatch.setattr(exporter, "AUTO_BUDGET", 0.5)
+    with exporter._lock():  # an export in progress holds it while WAExport would copy
+        started = time.monotonic()
+        note = exporter.auto_transcribe("Grupo Proyecto")
+    assert time.monotonic() - started < 5 and "WhatsApp data is being exported" in note
+
+
+def test_a_batch_cut_short_keeps_the_notes_it_finished(voice_env, tmp_path, monkeypatch):  # noqa: F811
+    slow = tmp_path / "bin" / "slow"
+    slow.write_text("#!/bin/sh\nshift\nprintf '{\"file\":\"%s\",\"text\":\"hola\"}\\n' \"$(basename \"$1\")\"\n"
+                    "exec sleep 30\n")
+    slow.chmod(0o755)
+    monkeypatch.setenv("WA_TRANSCRIBER", str(slow))
+    voice_env["policy"].write_text(voice_env["policy"].read_text() + "auto_transcribe = 3\n")
+    for pk in (20, 21):
+        voice(voice_env, pk, 1, f"Media/111/nota{pk}.opus")
+    monkeypatch.setattr(exporter, "AUTO_BUDGET", 6)
+    started = time.monotonic()
+    note = exporter.auto_transcribe("Grupo Proyecto")
+    assert time.monotonic() - started < 15
+    assert "Transcribed 1 voice note" in note and "Stopped at the time limit: 1 voice note left" in note
+    assert len(transcripts.load()) == 1 and not any((voice_env["data"] / "audio").iterdir())
