@@ -6,18 +6,11 @@ import subprocess
 import sys
 
 from . import paths
-from .exporter import (
-    auto_transcribe,
-    describe,
-    ensure_fresh,
-    install_language,
-    refresh,
-    report,
-    transcribe,
-    with_canary,
-)
-from .store import NO_EXPORT, ChatNotFound, Store, connect
+from .db import NO_EXPORT, connect
+from .exporter import ExportError, describe, ensure_fresh, refresh, report, with_canary
+from .store import ChatNotFound, Store
 from .text import parse_local, parse_until
+from .voice import auto_transcribe, install_language, transcribe
 
 
 def parser() -> argparse.ArgumentParser:
@@ -83,10 +76,11 @@ def _run(args: argparse.Namespace) -> tuple[int, str]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Run `wa`; errors go to stderr, the Full Disk Access warning first. Returns the exit code."""
     args = parser().parse_args(argv)
     try:
         code, text = _run(args)
-    except (OSError, ChatNotFound, ValueError, sqlite3.Error, subprocess.TimeoutExpired) as exc:
+    except (OSError, ChatNotFound, ValueError, sqlite3.Error, subprocess.TimeoutExpired, ExportError) as exc:
         print(with_canary(str(exc)), file=sys.stderr)
         return 1
     print(with_canary(text))

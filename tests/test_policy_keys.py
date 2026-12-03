@@ -8,9 +8,9 @@ import pytest
 from conftest import REPO
 
 from whatsapp_context import exporter, paths, policy_edit
+from whatsapp_context.db import connect
 from whatsapp_context.paths import claude_file
 from whatsapp_context.policy import load_policy, read_toml, resolve
-from whatsapp_context.store import connect
 
 
 def test_bad_values_name_the_key(tmp_path):

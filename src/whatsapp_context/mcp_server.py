@@ -9,9 +9,10 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
-from . import exporter, policy_edit
-from .exporter import describe, ensure_fresh, refresh, report, with_canary
-from .store import ChatNotFound, Store, connect
+from . import exporter, policy_edit, voice
+from .db import connect
+from .exporter import ExportError, describe, ensure_fresh, refresh, report, with_canary
+from .store import ChatNotFound, Store
 from .text import parse_local, parse_until
 
 INSTRUCTIONS = """\
@@ -63,13 +64,15 @@ def _refreshed(prefix: str = "") -> str:
     return with_canary(prefix + text, _canary())
 
 
-def _answer(build: Callable[[Store], str]) -> str:
+def _answer(build: Callable[[Store], str], before: Callable[[], str] = lambda: "") -> str:
+    """`before()` (a note that heads the body), a refresh if needed, then `build`; failures become tool errors."""
     status: dict = {}
     try:
+        note = before()  # before the Store loads the transcript cache
         status = ensure_fresh()
         with connect() as conn:
             header = describe(status, conn)
-            body = build(Store(conn))
+            body = (f"{note}\n\n" if note else "") + build(Store(conn))
     except FileNotFoundError as exc:
         raise _failed(f"{describe(status)}\n{exc}") from exc
     except (ChatNotFound, ValueError, OSError) as exc:
@@ -103,9 +106,8 @@ def whatsapp_messages(chat: str, since: str | None = None, until: str | None = N
     whole day. `limit`: maximum number of messages, the most recent ones (default 150).
     With [options] auto_transcribe in config/policy.toml it first transcribes the chat's newest voice notes on
     this Mac (writing only the local transcript cache)."""
-    lo, hi = parse_local(since), parse_until(until)
-    note = exporter.auto_transcribe(chat, lo, hi)
-    return _answer(lambda s: (f"{note}\n\n" if note else "") + s.messages(chat, lo, hi, limit))
+    return _answer(lambda s: s.messages(chat, parse_local(since), parse_until(until), limit),
+                   lambda: voice.auto_transcribe(chat, parse_local(since), parse_until(until)))
 
 
 @server.tool(annotations=READ_ONLY)
@@ -136,8 +138,8 @@ def whatsapp_transcribe(chat: str, since: str | None = None, until: str | None =
     Needs [options] transcribe = "<language>" in config/policy.toml; notes not downloaded by WhatsApp for Mac
     cannot be transcribed."""
     try:
-        return with_canary(exporter.transcribe(chat, parse_local(since), parse_until(until), limit), _canary())
-    except (ChatNotFound, ValueError, OSError, sqlite3.Error, subprocess.TimeoutExpired) as exc:
+        return with_canary(voice.transcribe(chat, parse_local(since), parse_until(until), limit), _canary())
+    except (ChatNotFound, ValueError, OSError, sqlite3.Error, subprocess.TimeoutExpired, ExportError) as exc:
         raise _failed(str(exc)) from exc
 
 
@@ -151,9 +153,9 @@ def _edit(change: Callable[[sqlite3.Connection], str]) -> str:
         ensure_fresh()
         with connect() as conn:
             message = change(conn)
+        return _refreshed(f"{message}\n")
     except (ValueError, OSError, sqlite3.Error) as exc:
         raise _failed(str(exc)) from exc
-    return _refreshed(f"{message}\n")
 
 
 @server.tool(annotations=POLICY_CHANGE, meta=ASK_EVERY_TIME)

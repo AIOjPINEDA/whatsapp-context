@@ -10,12 +10,12 @@ from functools import wraps
 from pathlib import Path
 
 from . import paths
+from .db import chat_index
 from .policy import (
     PROJECT_KEYS,
     SECTION_KEYS,
     Identities,
     Selection,
-    chat_index,
     load_policy,
     match,
     parse_policy,
@@ -134,6 +134,7 @@ def _still_granted(conn: sqlite3.Connection, jids: set[str]) -> str | None:
 
 @_locked
 def revoke(conn: sqlite3.Connection, chat: str) -> str:
+    """Remove the chat entries policy-claude.toml holds for this chat; say if another rule still grants it."""
     name, jids = _resolve_one(conn, chat)
     data = read_toml(_target())
     removed = False
@@ -154,6 +155,7 @@ def revoke(conn: sqlite3.Connection, chat: str) -> str:
 
 @_locked
 def exclude(conn: sqlite3.Connection, chat: str) -> str:
+    """Hide a chat completely, even from the inbox (an exclusion always wins)."""
     name, jids = _resolve_one(conn, chat)
     data = read_toml(_target())
     chats = data.setdefault("exclude", {}).setdefault("chats", [])

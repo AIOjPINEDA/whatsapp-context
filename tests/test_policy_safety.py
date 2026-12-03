@@ -6,9 +6,9 @@ import pytest
 from conftest import ANA_PN, cd
 
 from whatsapp_context import exporter, paths, policy_edit
+from whatsapp_context.db import connect
 from whatsapp_context.paths import claude_file
 from whatsapp_context.policy import Policy, Project, load_policy, parse_policy, read_toml, resolve
-from whatsapp_context.store import connect
 
 BASE = '[options]\ndays = 100000\n'
 

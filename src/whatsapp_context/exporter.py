@@ -19,12 +19,12 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from . import paths, transcripts
+from .db import check_schema, connect, exported_at, latest_message
 from .policy import load_policy, resolve
-from .store import TRANSCRIBE_MAX_SECONDS, ChatNotFound, Store, check_schema, connect, exported_at, latest_message
+from .store import Store
 from .text import LOCAL, fmt, plural, to_coredata
 
 STALE_AFTER_MINUTES = 15
-AUTO_BUDGET = 45  # seconds a read may spend on auto_transcribe, waiting included
 BUSY = {"refresh.lock": "WhatsApp data is being exported", "transcribe.lock": "another transcription is running"}
 CANARY_WARNING = ("WARNING: the process running this tool (your AI app, `claude` or your terminal) has Full "
                   "Disk Access and could read WhatsApp unfiltered. Only WAExport should have it: remove the "
@@ -32,7 +32,7 @@ CANARY_WARNING = ("WARNING: the process running this tool (your AI app, `claude`
 
 
 class ExportError(RuntimeError):
-    pass
+    """WAExport (or wa-transcribe) could not do what was asked; the message says why."""
 
 
 def _prepare_data_dir() -> None:
@@ -90,7 +90,7 @@ def run_helper(verb: str = "export") -> dict:
     """Run WAExport once and return its status file (raises if the helper never answered)."""
     run_id = uuid.uuid4().hex
     _prepare_data_dir()
-    status_file = paths.data_dir() / "audio.json" if verb == "audio" else paths.status_file()
+    status_file = paths.audio_status_file() if verb == "audio" else paths.status_file()
     args = [verb, "--run", run_id, "--data", str(paths.data_dir())]
     if os.environ.get("WA_SOURCE_DIR"):
         args += ["--source", os.environ["WA_SOURCE_DIR"]]
@@ -136,20 +136,6 @@ def _export() -> dict:
     return status
 
 
-def copy_audio(notes: dict[int, str], wait: float | None = None) -> dict:
-    """Have WAExport copy these voice notes ({Z_PK: stanza ID}) into data/audio; it re-checks each one.
-
-    Not cut short by a deadline: WAExport keeps its own (100 s), and the copies must be done before
-    anyone deletes them. Only the wait for an export in progress is bounded, by `wait`."""
-    with _lock(wait=wait):
-        request = {"notes": [{"pk": pk, "stanza": stanza} for pk, stanza in notes.items()]}
-        paths.write_private(paths.data_dir() / "audio-request.json", json.dumps(request))
-        try:
-            return run_helper("audio")
-        finally:
-            (paths.data_dir() / "audio-request.json").unlink(missing_ok=True)
-
-
 def _with_schema(status: dict, conn: sqlite3.Connection) -> dict:
     """WAExport copies tables whole: a column the Python side needs may still be gone."""
     missing = check_schema(conn)
@@ -170,7 +156,7 @@ def _is_fresh(status: dict) -> bool:
 
 
 @contextmanager
-def _lock(name: str = "refresh.lock", wait: float | None = None) -> Iterator[None]:
+def lock(name: str = "refresh.lock", wait: float | None = None) -> Iterator[None]:
     """Serialises exports (or transcriptions) across threads and the MCP processes of several clients.
 
     With `wait`, gives up after that many seconds instead of queueing (ExportError)."""
@@ -194,7 +180,7 @@ def refresh(only_if_stale: bool = False) -> dict:
     Never raises for an expected failure: it returns a status with `error_kind` and keeps the
     previous export (if any)."""
     try:
-        with _lock():
+        with lock():
             status = _read_json(paths.status_file())
             if only_if_stale and _is_fresh(status):  # another process may have refreshed while we waited
                 return status
@@ -264,165 +250,3 @@ def with_canary(text: str, exposed: bool | None = None) -> str:
     """Every CLI and MCP answer goes through here: the Full Disk Access warning comes first."""
     exposed = caller_can_read_whatsapp() if exposed is None else exposed
     return f"{CANARY_WARNING}\n{text}" if exposed else text
-
-
-TRANSCRIBE_OFF = ('Transcription is off: set [options] transcribe = "es-ES" (your language) in '
-                  "config/policy.toml.")
-
-
-def transcriber() -> Path:
-    return Path(os.environ.get("WA_TRANSCRIBER") or paths.REPO / "build" / "wa-transcribe")
-
-
-def _transcriber_lines(args: list[str], timeout: float) -> list[dict]:
-    items, timed_out = _transcriber_run(args, timeout)
-    if timed_out:
-        raise subprocess.TimeoutExpired(str(transcriber()), timeout)
-    return items
-
-
-def _transcriber_run(args: list[str], timeout: float) -> tuple[list[dict], bool]:
-    """Run wa-transcribe: (one JSON object per line it printed, whether it ran out of time)."""
-    if not transcriber().exists():
-        raise ExportError(f"{transcriber()} not found: it needs macOS 26 and Command Line Tools 26 or later "
-                          f"(`softwareupdate --list`), then `make build` in {paths.REPO}.")
-    try:  # on a timeout, run() kills it and waits: nothing is still reading the copies afterwards
-        out = subprocess.run([str(transcriber()), *args], capture_output=True, timeout=timeout, check=False).stdout
-        timed_out = False
-    except subprocess.TimeoutExpired as exc:
-        out, timed_out = exc.stdout or b"", True
-    items = []
-    for line in out.decode(errors="replace").splitlines():
-        try:
-            items.append(json.loads(line))
-        except ValueError:
-            continue
-    for item in items:
-        if "error" in item and "file" not in item:
-            raise ExportError(f"Transcription: {item['error']}")
-    return items, timed_out
-
-
-def install_language() -> str:
-    """Ask macOS to download the speech model for the policy's language (from Apple)."""
-    locale = load_policy(paths.policy_file()).transcribe
-    if not locale:
-        raise ValueError(TRANSCRIBE_OFF)
-    _transcriber_lines(["--install", locale], timeout=1800)
-    return f"Speech model for {locale} is installed."
-
-
-def transcribe(chat: str, since: datetime | None = None, until: datetime | None = None, limit: int = 20) -> str:
-    """Transcribe the voice notes of one allowed chat on this Mac (Apple's on-device engine).
-
-    WAExport copies only the notes still missing a transcript; the copies are deleted afterwards and only
-    the text is kept. Returns a summary followed by the chat with its transcripts."""
-    lines = transcribe_notes(chat, since, until, limit)
-    with connect() as conn:
-        return "\n".join(lines) + "\n\n" + Store(conn).messages(chat, since, until)
-
-
-def auto_transcribe(chat: str, since: datetime | None = None, until: datetime | None = None) -> str:
-    """Before a chat is read: transcribe its newest voice notes if [options] auto_transcribe asks for it.
-
-    Returns a note for the reader ("" when there is nothing to say). It never fails the read itself, and it
-    gives up after AUTO_BUDGET seconds (waiting for another transcription included): the read comes first."""
-    try:
-        policy = load_policy(paths.policy_file())
-        if not policy.auto_transcribe:
-            return ""
-        lines = transcribe_notes(chat, since, until, policy.auto_transcribe, budget=AUTO_BUDGET)
-    except ChatNotFound:
-        return ""  # the read reports it
-    except (ExportError, ValueError, OSError, sqlite3.Error, subprocess.TimeoutExpired) as exc:
-        return f"Voice notes were not transcribed automatically: {exc}"
-    # Notes not downloaded or too long are listed under the messages already; say only what this read did.
-    said = [line for line in lines if line.startswith(("Transcribed", "Stopped")) or "could not be" in line]
-    return "" if said == [lines[0]] and lines[0].startswith("Transcribed 0 ") else "\n".join(said)
-
-
-def transcribe_notes(chat: str, since: datetime | None, until: datetime | None, limit: int,
-                     budget: float | None = None) -> list[str]:
-    """Transcribe the newest `limit` voice notes of a chat that can be and still have no transcript.
-
-    `budget` caps the seconds spent waiting for another run plus transcribing. Returns a summary."""
-    limit = max(1, min(limit, 100))
-    status = ensure_fresh()  # the read needs it anyway, so it is not charged to the budget
-    if not status.get("ok"):
-        raise ExportError(f"Could not refresh: {status.get('error', 'unknown error')}")
-    with connect() as conn:
-        store = Store(conn)
-        locale = store.policy.transcribe
-        if not locale:
-            raise ValueError(TRANSCRIBE_OFF)
-        notes = store.voice_notes(chat, since, until)
-    missing = [n for n in notes if not n["media_path"]]
-    too_long = [n for n in notes if n["media_path"] and (n["media_seconds"] or 0) > TRANSCRIBE_MAX_SECONDS]
-    eligible = [n for n in notes if n["media_path"] and n not in too_long]
-
-    def pending() -> list:  # newest first, picked after the cache so done notes never take a slot
-        cached = transcripts.load()
-        return [n for n in eligible if not transcripts.lookup(cached, n["Z_PK"], n["ZSTANZAID"])]
-
-    done, failed, stopped, not_downloaded = [], 0, 0, len(missing)
-    todo, deadline = pending(), None if budget is None else time.monotonic() + budget
-    if todo[:limit]:
-        with _lock("transcribe.lock", wait=_left(deadline)):  # one run at a time: they share data/audio
-            todo = pending()  # again: the run that held the lock may have done some of them
-            if todo[:limit]:
-                done, failed, stopped, gone = _transcribe(todo[:limit], locale, deadline)
-                not_downloaded += gone
-    lines = [f"Transcribed {plural(len(done), 'voice note')} on this Mac ({locale}); "
-             f"{len(eligible) - len(todo)} already had a transcript."]
-    if not_downloaded:
-        lines.append(f"{plural(not_downloaded, 'voice note')} not downloaded on this Mac: play them once in WhatsApp.")
-    if too_long:
-        lines.append(f"{plural(len(too_long), 'voice note')} longer than {TRANSCRIBE_MAX_SECONDS // 60} min skipped.")
-    if failed:
-        lines.append(f"{plural(failed, 'voice note')} could not be transcribed.")
-    if stopped:
-        lines.append(f"Stopped at the time limit: {plural(stopped, 'voice note')} left for next time.")
-    return lines
-
-
-def _left(deadline: float | None, floor: float = 0.0) -> float | None:
-    return None if deadline is None else max(floor, deadline - time.monotonic())
-
-
-def _transcribe(todo: list, locale: str, deadline: float | None) -> tuple[list[dict], int, int, int]:
-    """Copy, transcribe, delete, save: returns (transcribed, failed, stopped by the deadline, not downloaded).
-
-    Notes finished before the deadline are kept even when the batch is cut short."""
-    done: list[dict] = []
-    audio, timed_out, gone = paths.data_dir() / "audio", False, 0
-    try:
-        _empty(audio)  # leftovers of an interrupted run
-        copy = copy_audio({n["Z_PK"]: n["ZSTANZAID"] for n in todo if n["ZSTANZAID"]}, wait=_left(deadline))
-        if not copy.get("ok"):
-            raise ExportError(f"WAExport could not copy the voice notes: {copy.get('error', 'unknown error')}")
-        files = {c["file"]: (c["pk"], c["stanza"]) for c in copy.get("copied", [])}
-        gone = sum(s.get("reason") == "not downloaded" for s in copy.get("skipped", []))  # path but no file
-        if files:
-            timeout = 60 + sum(n["media_seconds"] or 0 for n in todo) / 5
-            if deadline is not None:
-                timeout = min(timeout, _left(deadline, floor=5.0))
-            items, timed_out = _transcriber_run([locale, *(str(audio / f) for f in files)], timeout)
-            for item in items:
-                if item.get("file") in files and "text" in item:
-                    pk, stanza = files[item["file"]]  # as WAExport found it, not as the export last saw it
-                    done.append({"locale": locale, **item, "pk": pk, "stanza": stanza})
-    finally:
-        _empty(audio)
-    # A revoke exported meanwhile must win: keep only what is still there. Saving is quick, so it may wait.
-    with _lock(wait=None if deadline is None else 30), connect() as conn:
-        done = transcripts.save(done, conn)
-    rest = len(todo) - len(done) - gone
-    return (done, 0, rest, gone) if timed_out else (done, rest, 0, gone)
-
-
-def _empty(folder: Path) -> None:
-    """Delete the copied audio files (only regular files; the folder itself stays, private)."""
-    if folder.is_dir() and not folder.is_symlink():
-        for item in folder.iterdir():
-            if item.is_file() and not item.is_symlink():
-                item.unlink(missing_ok=True)

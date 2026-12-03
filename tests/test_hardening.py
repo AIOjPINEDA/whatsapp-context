@@ -9,7 +9,8 @@ import time
 from conftest import BINARY, cd, pb, varint
 
 from whatsapp_context import exporter, paths
-from whatsapp_context.store import Store, connect
+from whatsapp_context.db import connect
+from whatsapp_context.store import Store
 from whatsapp_context.text import clean, parse_local, parse_until, quoted_reply
 
 
@@ -23,14 +24,14 @@ def test_bare_until_date_includes_that_day(env):
 def test_homonymous_name_is_not_granted(env):
     env["writer"].executemany("INSERT INTO ZWACHATSESSION (Z_PK, ZCONTACTJID, ZPARTNERNAME, ZLASTMESSAGEDATE) "
                               "VALUES (?,?,?,?)",
-                              [(20, "34611111111@s.whatsapp.net", "Juan", cd(2026, 10, 20)),
-                               (21, "34622222222@s.whatsapp.net", "Juan", cd(2026, 10, 20))])
+                              [(20, "34600000011@s.whatsapp.net", "Juan", cd(2026, 10, 20)),
+                               (21, "34600000022@s.whatsapp.net", "Juan", cd(2026, 10, 20))])
     env["writer"].commit()
     env["policy"].write_text('[content]\nchats = ["Juan"]\n')
     exporter.refresh()
     with connect() as conn:
         store = Store(conn)
-        assert not store.sel.content & {"34611111111@s.whatsapp.net", "34622222222@s.whatsapp.net"}
+        assert not store.sel.content & {"34600000011@s.whatsapp.net", "34600000022@s.whatsapp.net"}
         assert any("ambiguous" in u for u in store.sel.unmatched)
 
 
