@@ -12,8 +12,9 @@ it does not, and how to report a problem.
 - **A misplaced permission is visible.** If the process running the server or `wa` can read WhatsApp
   itself, every `wa` and MCP answer (errors included) starts with a `WARNING:` line.
 - **Only allowed chats carry text.** The export indexes every chat without message text, drafts or
-  media URLs and keys: those columns are copied as `NULL`, so their values never reach the export file; `[exclude]` chats are hidden from every MCP tool and `wa` view, even as metadata, and the chat tools answer
-  as if they did not exist (their name stays in the local export index).
+  media URLs and keys: those columns are copied as `NULL`, so their values never reach the export file;
+  `[exclude]` chats are hidden from every MCP tool and `wa` view, even as metadata, and the chat tools
+  answer as if they did not exist (their name stays in the local export index).
 - **Voice notes stay on the Mac and are not kept.** Transcription is off by default. When asked, WAExport
   copies only allowed, downloaded voice notes inside the policy's window (no other files, no links, no
   path outside WhatsApp's container), `wa-transcribe` reads them with Apple's on-device engine and the

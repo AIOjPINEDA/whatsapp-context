@@ -2,7 +2,7 @@
 
 ## 0.4.0
 
-WAExport does not change: no new Full Disk Access grant. Restart your assistants **before** adding
+WAExport stays at 0.3.0: no new Full Disk Access grant. Restart your assistants **before** adding
 `auto_transcribe` to the policy: a server still running 0.3 rejects the new key.
 
 - After the messages of a chat, a `Voice notes:` line says how many voice notes have no transcript and
@@ -11,10 +11,22 @@ WAExport does not change: no new Full Disk Access grant. Restart your assistants
 - `[options] auto_transcribe = N` (0 to 20, off by default): reading a chat (`whatsapp_messages`,
   `wa read`) first transcribes its N newest voice notes without a transcript. Each note is transcribed
   once and kept as text, and notes already done never take a slot, so each read moves on to older ones.
-  A read spends at most 45 s on this, waiting for another transcription included; a problem never blocks
-  the read, it is reported above the messages.
+  A read starts no new work after 45 s, including any wait for another transcription (a copy already
+  under way finishes first). This never blocks the read; any problem is reported above the messages instead.
+- A voice note that cannot be copied or transcribed is left alone for a day (one not downloaded yet, for an
+  hour), so it does not take every slot; the messages and the `Voice notes:` line say so.
 - Transcriptions check the cache again once they hold the lock, so two reads at once never transcribe the
   same note twice.
+- Docs: the README (English and Spanish) is redesigned, with diagrams of how it works and of voice notes.
+
+Fixes:
+
+- A failed export (for example, WAExport without Full Disk Access) is a clear error in `wa` and the MCP
+  tools instead of a crash.
+- An invalid `since` or `until` date gets a clear message ('YYYY-MM-DD' or 'YYYY-MM-DD HH:MM').
+- Voice notes without a message ID, which cannot hold a transcript, are named as such instead of being
+  offered for transcription.
+- When `wa-transcribe` crashes, the error says so.
 
 ## 0.3.0
 
