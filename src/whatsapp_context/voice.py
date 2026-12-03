@@ -224,8 +224,9 @@ def _transcribe(todo: list, locale: str, deadline: float | None) -> tuple[list[d
                 skipped.update({key: "failed" for key in files.values()})
     finally:
         _empty(audio)
-    # A revoke exported meanwhile must win: keep only what is still there. Saving is quick, so it may wait.
-    with lock(wait=None if deadline is None else 30), connect() as conn:
+    # A revoke exported meanwhile must win: keep only what is still there. This waits for an export in
+    # progress however long it takes, like the read that follows would: giving up would lose finished text.
+    with lock(), connect() as conn:
         done = transcripts.save(done, conn, skipped)
     gone = sum(why == "missing" for why in skipped.values())
     failed = len(skipped) - gone

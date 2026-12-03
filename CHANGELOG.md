@@ -12,7 +12,7 @@ WAExport stays at 0.3.0: no new Full Disk Access grant. Restart your assistants 
   `wa read`) first transcribes its N newest voice notes without a transcript. Each note is transcribed
   once and kept as text, and notes already done never take a slot, so each read moves on to older ones.
   A read starts no new work after 45 s, including any wait for another transcription (a copy already
-  under way finishes first). This never blocks the read; any problem is reported above the messages instead.
+  under way finishes, and finished text waits for an export in progress to be saved). This never blocks the read; any problem is reported above the messages instead.
 - A voice note that cannot be copied or transcribed is left alone for a day (one not downloaded yet, for an
   hour), so it does not take every slot; the messages and the `Voice notes:` line say so.
 - Transcriptions check the cache again once they hold the lock, so two reads at once never transcribe the

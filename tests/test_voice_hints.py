@@ -244,3 +244,26 @@ def test_notes_waexport_ran_out_of_time_for_are_not_failures(voice_env, monkeypa
     monkeypatch.setattr(voice, "copy_audio", half)
     result = voice.transcribe_notes("Grupo Proyecto", None, None, 5)
     assert (result.done, result.failed, result.stopped) == (1, 0, 1) and not transcripts.skips()
+
+
+def test_finished_text_waits_for_an_export_in_progress_instead_of_being_lost(voice_env, monkeypatch):  # noqa: F811
+    voice_note(voice_env, 20, 1, "Media/111/nota.opus")
+    exporter.refresh()
+    real, held = voice._transcriber_run, threading.Event()
+
+    def export_starts_meanwhile(args, timeout):
+        out = real(args, timeout)
+        threading.Thread(target=hold_export, daemon=True).start()
+        held.wait(5)
+        return out
+
+    def hold_export():
+        with exporter.lock():
+            held.set()
+            time.sleep(1.5)
+
+    monkeypatch.setattr(voice, "_transcriber_run", export_starts_meanwhile)
+    monkeypatch.setattr(voice, "AUTO_BUDGET", 1.2)
+    monkeypatch.setattr(voice, "MIN_WORK", 0)
+    result = voice.transcribe_notes("Grupo Proyecto", None, None, 5, budget=1.2)
+    assert result.done == 1 and set(transcripts.load()) == {20}
