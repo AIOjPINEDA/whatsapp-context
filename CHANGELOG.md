@@ -10,7 +10,11 @@ WAExport does not change: no new Full Disk Access grant. Restart your assistants
   assistant can offer `whatsapp_transcribe`. The inbox counts voice notes to transcribe per chat.
 - `[options] auto_transcribe = N` (0 to 20, off by default): reading a chat (`whatsapp_messages`,
   `wa read`) first transcribes its N newest voice notes without a transcript. Each note is transcribed
-  once and kept as text; a problem never blocks the read, it is reported above the messages.
+  once and kept as text, and notes already done never take a slot, so each read moves on to older ones.
+  A read spends at most 45 s on this, waiting for another transcription included; a problem never blocks
+  the read, it is reported above the messages.
+- Transcriptions check the cache again once they hold the lock, so two reads at once never transcribe the
+  same note twice.
 
 ## 0.3.0
 

@@ -11,6 +11,7 @@ import os
 import sqlite3
 import subprocess
 import tempfile
+import time
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -23,6 +24,7 @@ from .store import TRANSCRIBE_MAX_SECONDS, ChatNotFound, Store, check_schema, co
 from .text import LOCAL, fmt, plural, to_coredata
 
 STALE_AFTER_MINUTES = 15
+AUTO_BUDGET = 45  # seconds a read may spend on auto_transcribe, waiting included
 CANARY_WARNING = ("WARNING: the process running this tool (your AI app, `claude` or your terminal) has Full "
                   "Disk Access and could read WhatsApp unfiltered. Only WAExport should have it: remove the "
                   "others in System Settings > Privacy & Security > Full Disk Access.")
@@ -164,11 +166,22 @@ def _is_fresh(status: dict) -> bool:
 
 
 @contextmanager
-def _lock(name: str = "refresh.lock") -> Iterator[None]:
-    """Serialises exports (or transcriptions) across threads and the MCP processes of several clients."""
+def _lock(name: str = "refresh.lock", wait: float | None = None) -> Iterator[None]:
+    """Serialises exports (or transcriptions) across threads and the MCP processes of several clients.
+
+    With `wait`, gives up after that many seconds instead of queueing (ExportError)."""
     _prepare_data_dir()
     with os.fdopen(os.open(paths.data_dir() / name, os.O_RDWR | os.O_CREAT, 0o600)) as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)  # released when the file closes
+        give_up = None if wait is None else time.monotonic() + wait
+        while True:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | (0 if give_up is None else fcntl.LOCK_NB))  # freed on close
+                break
+            except BlockingIOError as exc:
+                if time.monotonic() >= give_up:
+                    busy = "another transcription is running on this Mac; the next read tries again"
+                    raise ExportError(busy) from exc
+                time.sleep(0.1)
         yield
 
 
@@ -297,23 +310,31 @@ def transcribe(chat: str, since: datetime | None = None, until: datetime | None 
 def auto_transcribe(chat: str, since: datetime | None = None, until: datetime | None = None) -> str:
     """Before a chat is read: transcribe its newest voice notes if [options] auto_transcribe asks for it.
 
-    Returns a note for the reader ("" when there is nothing to say). It never fails the read itself."""
+    Returns a note for the reader ("" when there is nothing to say). It never fails the read itself, and it
+    gives up after AUTO_BUDGET seconds (waiting for another transcription included): the read comes first."""
     try:
         policy = load_policy(paths.policy_file())
         if not policy.auto_transcribe:
             return ""
-        lines = transcribe_notes(chat, since, until, policy.auto_transcribe)
+        lines = transcribe_notes(chat, since, until, policy.auto_transcribe, budget=AUTO_BUDGET)
     except ChatNotFound:
         return ""  # the read reports it
-    except (ExportError, ValueError, OSError, sqlite3.Error, subprocess.TimeoutExpired) as exc:
+    except subprocess.TimeoutExpired:
+        return f"Voice notes were not transcribed automatically: over {AUTO_BUDGET} s; the next read tries again."
+    except (ExportError, ValueError, OSError, sqlite3.Error) as exc:
         return f"Voice notes were not transcribed automatically: {exc}"
     # Notes not downloaded or too long are listed under the messages already; say only what this read did.
     said = [line for line in lines if line.startswith("Transcribed") or "could not be transcribed" in line]
     return "" if said == [lines[0]] and lines[0].startswith("Transcribed 0 ") else "\n".join(said)
 
 
-def transcribe_notes(chat: str, since: datetime | None, until: datetime | None, limit: int) -> list[str]:
-    """Transcribe the newest `limit` voice notes of a chat that have no transcript; returns a summary."""
+def transcribe_notes(chat: str, since: datetime | None, until: datetime | None, limit: int,
+                     budget: float | None = None) -> list[str]:
+    """Transcribe the newest `limit` voice notes of a chat that can be and still have no transcript.
+
+    `budget` caps the seconds spent waiting for another run plus transcribing. Returns a summary."""
+    give_up = None if budget is None else time.monotonic() + budget
+    limit = max(1, min(limit, 100))
     status = ensure_fresh()
     if not status.get("ok"):
         raise ExportError(f"Could not refresh: {status.get('error', 'unknown error')}")
@@ -322,19 +343,27 @@ def transcribe_notes(chat: str, since: datetime | None, until: datetime | None, 
         locale = store.policy.transcribe
         if not locale:
             raise ValueError(TRANSCRIBE_OFF)
-        notes = store.voice_notes(chat, since, until, limit)
-    cached = transcripts.load()
+        notes = store.voice_notes(chat, since, until)
     missing = [n for n in notes if not n["media_path"]]
     too_long = [n for n in notes if n["media_path"] and (n["media_seconds"] or 0) > TRANSCRIBE_MAX_SECONDS]
-    todo = [n for n in notes if not transcripts.lookup(cached, n["Z_PK"], n["ZSTANZAID"]) and n["media_path"]
-            and n not in too_long]
+    eligible = [n for n in notes if n["media_path"] and n not in too_long]
+
+    def pending() -> list:  # newest first, picked after the cache so done notes never take a slot
+        cached = transcripts.load()
+        return [n for n in eligible if not transcripts.lookup(cached, n["Z_PK"], n["ZSTANZAID"])]
+
     done, failed, not_downloaded, audio = [], 0, len(missing), paths.data_dir() / "audio"
-    if todo:
-        with _lock("transcribe.lock"):  # one run at a time: they share data/audio
-            done, failed, gone = _transcribe(todo, locale, audio)
-        not_downloaded += gone
+    todo = pending()
+    if todo[:limit]:
+        wait = None if give_up is None else max(0.0, give_up - time.monotonic())
+        with _lock("transcribe.lock", wait=wait):  # one run at a time: they share data/audio
+            todo = pending()  # again: the run that held the lock may have done some of them
+            if todo[:limit]:
+                left = None if give_up is None else max(1.0, give_up - time.monotonic())
+                done, failed, gone = _transcribe(todo[:limit], locale, audio, left)
+                not_downloaded += gone
     lines = [f"Transcribed {plural(len(done), 'voice note')} on this Mac ({locale}); "
-             f"{len(notes) - len(todo) - len(missing) - len(too_long)} already had a transcript."]
+             f"{len(eligible) - len(todo)} already had a transcript."]
     if not_downloaded:
         lines.append(f"{plural(not_downloaded, 'voice note')} not downloaded on this Mac: play them once in WhatsApp.")
     if too_long:
@@ -344,7 +373,7 @@ def transcribe_notes(chat: str, since: datetime | None, until: datetime | None, 
     return lines
 
 
-def _transcribe(todo: list, locale: str, audio: Path) -> tuple[list[dict], int, int]:
+def _transcribe(todo: list, locale: str, audio: Path, budget: float | None) -> tuple[list[dict], int, int]:
     """Copy, transcribe, delete, save: returns (transcribed, failed, not downloaded)."""
     done: list[dict] = []
     try:
@@ -355,8 +384,9 @@ def _transcribe(todo: list, locale: str, audio: Path) -> tuple[list[dict], int, 
         files = {c["file"]: (c["pk"], c["stanza"]) for c in copy.get("copied", [])}
         gone = sum(s.get("reason") == "not downloaded" for s in copy.get("skipped", []))  # path but no file
         if files:
-            seconds = sum(n["media_seconds"] or 0 for n in todo)
-            for item in _transcriber_lines([locale, *(str(audio / f) for f in files)], timeout=60 + seconds / 5):
+            timeout = 60 + sum(n["media_seconds"] or 0 for n in todo) / 5
+            for item in _transcriber_lines([locale, *(str(audio / f) for f in files)],
+                                           timeout=timeout if budget is None else min(timeout, budget)):
                 if item.get("file") in files and "text" in item:
                     pk, stanza = files[item["file"]]  # as WAExport found it, not as the export last saw it
                     done.append({**item, "pk": pk, "stanza": stanza})

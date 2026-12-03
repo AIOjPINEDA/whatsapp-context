@@ -233,16 +233,15 @@ class Store:
             return f"[audio{length} · not downloaded on this Mac]"
         return f"[audio{length} · not transcribed]"
 
-    def voice_notes(self, chat: str, since: datetime | None, until: datetime | None, limit: int) -> list[sqlite3.Row]:
-        """Voice notes of one content chat, most recent first."""
+    def voice_notes(self, chat: str, since: datetime | None, until: datetime | None) -> list[sqlite3.Row]:
+        """Voice notes of one content chat, most recent first (the caller picks which to transcribe)."""
         row = self.find_chat(chat)
         return self.conn.execute(
             "SELECT m.Z_PK, m.ZSTANZAID, mi.ZMEDIALOCALPATH AS media_path, mi.ZMOVIEDURATION AS media_seconds "
             "FROM messages m LEFT JOIN media mi ON mi.Z_PK = m.ZMEDIAITEM "
             "WHERE m.ZCHATSESSION = ? AND m.ZMESSAGETYPE = ? AND m.ZMESSAGEDATE >= ? "
-            "AND m.ZMESSAGEDATE < ? ORDER BY m.ZMESSAGEDATE DESC LIMIT ?",
-            (row["Z_PK"], AUDIO, to_coredata(since) if since else 0, to_coredata(until) if until else 1e12,
-             max(1, min(limit, 100)))).fetchall()
+            "AND m.ZMESSAGEDATE < ? ORDER BY m.ZMESSAGEDATE DESC",
+            (row["Z_PK"], AUDIO, to_coredata(since) if since else 0, to_coredata(until) if until else 1e12)).fetchall()
 
     def _messages_sql(self, where: str) -> str:
         return f"""

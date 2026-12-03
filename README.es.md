@@ -119,8 +119,10 @@ mensajes dice cuántas notas siguen sin transcribir, para que el asistente te lo
 las cuenta.
 
 Para transcribir sin pedirlo, añade `auto_transcribe = 5` (hasta 20) bajo `[options]`: cada vez que se lee un
-chat, antes se transcriben sus 5 notas de voz más recientes sin transcripción. Cada nota se transcribe una
-sola vez y queda guardada como texto, así que volver a leer el chat no cuesta nada.
+chat, antes se transcriben sus 5 notas de voz más recientes sin transcripción, y la lectura siguiente sigue
+con las anteriores. Una lectura nunca espera más de 45 segundos por esto (contando otra transcripción en
+curso): lo que falte queda para la siguiente. Cada nota se transcribe una sola vez y queda guardada como
+texto, así que volver a leer el chat no cuesta nada.
 
 - Solo notas de voz de chats permitidos, dentro de los días de la política, ya descargadas por WhatsApp,
   de hasta 15 minutos cada una y 100 por llamada. No pasa nada hasta que tú o el asistente lo pidáis.

@@ -1,5 +1,7 @@
 """Readers are told which voice notes lack a transcript, and auto_transcribe fills them in when a chat is read."""
 
+import threading
+import time
 from datetime import UTC, datetime
 
 from test_cli import wa
@@ -58,8 +60,38 @@ def test_auto_transcribe_runs_once_when_a_chat_is_read(voice_env, capsys):  # no
     assert code == 0 and "Transcribed 2 voice notes on this Mac (es-ES)" in out
     assert "1 voice note not transcribed" in out  # the oldest one: the limit is per read
     assert set(transcripts.load()) == {21, 22}
+    code, out = wa(capsys, "read", "Grupo Proyecto")  # done notes take no slot: the older one comes next
+    assert "Transcribed 1 voice note on this Mac" in out and set(transcripts.load()) == {20, 21, 22}
     code, out = wa(capsys, "read", "Grupo Proyecto")
-    assert "Transcribed" not in out and voice_env["seen"].read_text().count("opus") == 2  # nothing reprocessed
+    assert "Transcribed" not in out and voice_env["seen"].read_text().count("opus") == 3  # nothing reprocessed
+
+
+def test_auto_transcribe_does_not_wait_long_for_another_run(voice_env, monkeypatch):  # noqa: F811
+    voice_env["policy"].write_text(voice_env["policy"].read_text() + "auto_transcribe = 2\n")
+    voice(voice_env, 20, 1, "Media/111/nota.opus")
+    monkeypatch.setattr(exporter, "AUTO_BUDGET", 0.5)
+    with exporter._lock("transcribe.lock"):
+        started = time.monotonic()
+        note = exporter.auto_transcribe("Grupo Proyecto")
+    assert time.monotonic() - started < 5 and "another transcription is running" in note
+    assert not transcripts.load() and not voice_env["seen"].exists()  # nothing was copied or transcribed
+
+
+def test_a_run_that_waited_skips_what_the_other_run_did(voice_env):  # noqa: F811
+    voice(voice_env, 20, 1, "Media/111/nota.opus")
+    exporter.refresh()
+    result = {}
+    with exporter._lock("transcribe.lock"):
+        waiting = threading.Thread(target=lambda: result.update(lines=exporter.transcribe_notes(
+            "Grupo Proyecto", None, None, 5)))
+        waiting.start()
+        time.sleep(0.5)  # it has chosen its notes and now waits for the lock
+        with connect() as conn:
+            notes = Store(conn).voice_notes("Grupo Proyecto", None, None)
+        exporter._transcribe(notes, "es-ES", voice_env["data"] / "audio", None)
+    waiting.join(10)
+    assert result["lines"][0].startswith("Transcribed 0 voice notes") and "1 already had" in result["lines"][0]
+    assert voice_env["seen"].read_text().count("opus") == 1
 
 
 def test_auto_transcribe_problems_never_block_the_read(voice_env, tmp_path, monkeypatch, capsys):  # noqa: F811
