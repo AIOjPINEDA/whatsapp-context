@@ -52,11 +52,12 @@ def _save(path: Path, text: str) -> None:
 def desktop_running() -> bool:
     """Claude Desktop rewrites its config from memory while it runs: only write it while it is closed."""
     # pgrep does not see the app from inside Claude Code sessions; ps does.
-    out = subprocess.run(["/bin/ps", "-axo", "ucomm="], capture_output=True, text=True).stdout
+    out = subprocess.run(["/bin/ps", "-axo", "ucomm="], capture_output=True, text=True, check=False).stdout
     return "Claude" in (line.strip() for line in out.splitlines())
 
 
 def write_desktop(remove: bool = False) -> str:
+    """Add or remove the entry in Claude Desktop's config; the caller makes sure the app is closed."""
     data = json.loads(DESKTOP.read_text()) if DESKTOP.exists() else {}
     servers = data.setdefault("mcpServers", {})
     entry = servers.get("whatsapp")
@@ -97,11 +98,12 @@ def wait_detached() -> str:
             log.write(f"{time.ctime()}: {write_desktop()}\n")
         except (OSError, ValueError) as exc:
             log.write(f"{time.ctime()}: could not register: {exc}\n")
-        subprocess.run(["/usr/bin/open", "-a", "Claude"])
+        subprocess.run(["/usr/bin/open", "-a", "Claude"], check=False)  # best effort: the config is written
     os._exit(0)
 
 
 def claude_desktop(remove: bool = False) -> str:
+    """Write the config now, wait for Cmd+Q when run from inside the app, or ask the user to quit it."""
     if not desktop_running():
         return write_desktop(remove)
     if os.environ.get("CLAUDE_CODE_ENTRYPOINT") == "claude-desktop" and not remove:
@@ -110,18 +112,20 @@ def claude_desktop(remove: bool = False) -> str:
 
 
 def claude_code(remove: bool = False) -> str:
+    """Add or remove the user-scope entry through the `claude` CLI, replacing only this repo's own entry."""
     claude = shutil.which("claude")
     if not claude:
         return "Claude Code: `claude` is not on the PATH; skipped."
-    current = subprocess.run([claude, "mcp", "get", "whatsapp"], capture_output=True, text=True)
+    current = subprocess.run([claude, "mcp", "get", "whatsapp"], capture_output=True, text=True, check=False)
     if current.returncode == 0 and COMMAND not in current.stdout:
         return _foreign("Claude Code")
     if current.returncode == 0 and subprocess.run([claude, "mcp", "remove", "--scope", "user", "whatsapp"],
-                                                  capture_output=True).returncode:
+                                                  capture_output=True, check=False).returncode:
         raise RuntimeError("`claude mcp remove` failed.")
     if remove:
         return "Removed from Claude Code." if current.returncode == 0 else "Claude Code: nothing to remove."
-    if subprocess.run([claude, "mcp", "add", "--scope", "user", "whatsapp", "--", COMMAND, *ARGS]).returncode:
+    add = [claude, "mcp", "add", "--scope", "user", "whatsapp", "--", COMMAND, *ARGS]
+    if subprocess.run(add, check=False).returncode:
         raise RuntimeError("`claude mcp add` failed.")
     return "Registered in Claude Code (user scope)."
 
@@ -144,6 +148,7 @@ def _others(data: dict) -> dict:
 
 
 def codex(remove: bool = False) -> str:
+    """Append or drop the [mcp_servers.whatsapp] table, refusing layouts it cannot edit safely."""
     text = CODEX.read_text() if CODEX.exists() else ""
     data = tomllib.loads(text)  # invalid TOML aborts here, before anything is written
     entry = data.get("mcp_servers", {}).get("whatsapp")
@@ -163,6 +168,7 @@ def codex(remove: bool = False) -> str:
 
 
 def show() -> str:
+    """The server entry as JSON, for clients this script does not know."""
     return "Local MCP server (stdio) for any client:\n" + json.dumps({"whatsapp": ENTRY}, indent=2)
 
 
@@ -181,16 +187,17 @@ def remove() -> str:
 
 
 def main() -> int:
+    """Run the target named in argv; exit code 2 for bad usage, 1 when a client could not be changed."""
     targets = {"claude-code": claude_code, "claude-desktop": claude_desktop, "codex": codex,
                "show": show, "remove": remove}
     target = sys.argv[1] if len(sys.argv) == 2 else ""
     if target not in targets:
-        print(f"Usage: register.py {' | '.join(targets)}")
+        print(f"Usage: register.py {' | '.join(targets)}", file=sys.stderr)
         return 2
     try:
         print(targets[target]())
     except (OSError, ValueError, RuntimeError) as exc:
-        print(exc if isinstance(exc, Incomplete) else f"Could not register: {exc}")
+        print(exc if isinstance(exc, Incomplete) else f"Could not register: {exc}", file=sys.stderr)
         return 1
     return 0
 

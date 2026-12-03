@@ -8,6 +8,9 @@ cd "$(dirname "$0")/.."
 INSTALLED="${INSTALLED:-/Applications/WAExport.app}"
 WAIT="${GRANT_WAIT_SECONDS:-600}"
 EVERY="${GRANT_POLL_SECONDS:-5}"
+# Plain decimal seconds only: anything else (or a leading 0, read as octal) breaks $(( )) with a cryptic error.
+seconds() { case "$2" in ''|*[!0-9]*|0?*) printf '[error] %s must be whole seconds, not "%s".\n' "$1" "$2" >&2; exit 1 ;; esac; }
+seconds GRANT_WAIT_SECONDS "$WAIT"; seconds GRANT_POLL_SECONDS "$EVERY"
 out=""
 
 refresh() { out=$(uv run --locked --quiet wa refresh 2>&1); }
