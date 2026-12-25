@@ -15,7 +15,7 @@ classifiers = [
     "Private :: Do Not Upload",
 ]
 requires-python = ">=3.12"
-dependencies = ["mcp==2.3.0"]
+dependencies = ["mcp==2.4.0"]
 
 [project.urls]
 Homepage = "https://aiojpineda.github.io/whatsapp-context/"
